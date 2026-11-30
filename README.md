@@ -105,7 +105,7 @@ cargo clippy --workspace --all-targets --release --locked -- -D warnings
 cargo test --workspace --release --locked -- --test-threads=1
 ```
 
-实时网络、硬件与容量检查默认 `#[ignore]`，命令见 [工程交接](src/docs/handoff.md)。架构入口为 [工程架构](src/docs/architecture.md)。
+实时网络、硬件与容量检查默认 `#[ignore]`，需要显式运行；日常推送 CI 只跑普通门禁与构建，整形网络、2000 在线和性能矩阵在手动或每周计划任务中运行。命令见 [工程交接](src/docs/handoff.md)。架构入口为 [工程架构](src/docs/architecture.md)。
 
 ## 能力边界
 

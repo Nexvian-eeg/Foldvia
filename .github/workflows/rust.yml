@@ -5,13 +5,15 @@ on:
     paths: ['src/**', 'assets/**', '.github/workflows/rust.yml']
   pull_request:
     paths: ['src/**', 'assets/**', '.github/workflows/rust.yml']
+  schedule:
+    - cron: '0 18 * * 0'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -33,12 +35,16 @@ jobs:
       - name: Build release applications
         run: cargo build --workspace --release --locked
       - name: Keep every carrier inside the shaped WAN after direct upgrade
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo test -p foldvia-server --release --locked --test network_routes authenticated_path_upgrade_qos_matrix_shapes_every_carrier -- --ignored --nocapture --test-threads=1
       - name: Gate native UDP and shared-link QoS
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo bench -p foldvia-server --locked --bench dual_plane --bench shared_link
       - name: Hold 2000 real accounts online
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo test -p foldvia-server --release --locked --test accounts_online -- --ignored --nocapture
       - name: Exercise network rates and impairments
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo bench -p foldvia-server --locked --bench network_matrix
   linux-server:
     runs-on: ubuntu-24.04

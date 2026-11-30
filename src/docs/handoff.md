@@ -106,7 +106,7 @@ cargo test --workspace --release --offline --locked -- --test-threads=1
 cargo test -p foldvia-core --release --offline --locked --lib update::tests -- --test-threads=1
 ```
 
-实时 socket/定时检查并行运行会互相抢占前台与计时资源；普通回归使用 Release 且串行执行。Debug 或并行运行只用于快速编译检查，不作为网络/会话时序结论。CI 对应步骤同为 Release 串行。
+实时 socket/定时检查并行运行会互相抢占前台与计时资源；普通回归使用 Release 且串行执行。Debug 或并行运行只用于快速编译检查，不作为网络/会话时序结论。CI 对应步骤同为 Release 串行；日常推送只运行普通门禁与 Release 构建，整形网络、容量和性能矩阵在手动或每周计划任务中运行。
 
 网络与 QoS：
 
