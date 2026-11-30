@@ -1850,6 +1850,7 @@ async fn relay_blackout_preserves_direct_session_and_inflight_writes() {
 
 #[cfg(windows)]
 #[tokio::test]
+#[ignore = "requires an interactive Windows desktop and an available H.264 decoder for the real controller video runtime"]
 async fn desktop_control_reauthorizes_after_network_loss_and_stops_on_video_stop() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter("foldvia_core=debug,foldvia_transport=debug,foldvia_server=debug")
