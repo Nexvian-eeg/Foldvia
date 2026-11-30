@@ -633,6 +633,7 @@ impl std::ops::Deref for PeerNode {
     }
 }
 impl ConnectedPeer {
+    #[cfg(windows)]
     pub(crate) fn close_media_unavailable(&self) {
         if self.connection.close_reason().is_none() {
             self.termination.close(
@@ -665,6 +666,7 @@ impl ConnectedPeer {
     pub fn path_generation(&self) -> u64 {
         self.migration.as_ref().map_or(0, |m| m.paths.generation())
     }
+    #[cfg(windows)]
     pub(crate) fn recover_path(&self) -> bool {
         self.migration.as_ref().is_some_and(|m| m.paths.recover())
     }

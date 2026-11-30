@@ -66,6 +66,10 @@
 - 版本 Tag 触发 `.github/workflows/release.yml`，与日常 CI 分离；发布 `Foldvia-windows-x64.zip`、`Foldvia-server-windows-x64.zip`、`Foldvia-server-linux-x64.tar.gz` 与 `SHA256SUMS.txt`。
 - 详细设计与安全边界见[软件更新](updates.md)，发布与回滚见[发布流程](release.md)。
 
+## 公开仓库历史
+
+公开 `main` 从 2026-11-30 起使用清理后的历史：旧提交包含已退役的 .NET/Android 源码和旧部署文档中的具体服务器访问信息，不适合公开。完整本地历史保留在 `archive/full-history` 分支与 `archive/pre-public-2026-11-30` 标签中，不要强制推送旧历史，也不要删除该归档。当前公开历史只包含现行 Rust 工程与文档。
+
 ## 剩余功能与能力边界
 
 ### 产品功能
