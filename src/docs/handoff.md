@@ -132,7 +132,7 @@ cargo run -p foldvia-platform --example codec_probe --release --offline
 ## 本轮交接验证（2026-11-30）
 
 - `python tools/check_architecture.py` 通过；新增非 platform 层禁止 unsafe、client 禁止 socket/HTTP/TLS 检查。
-- Release Workspace **162 通过、0 失败、23 默认忽略**（含 10 项更新模块测试）；全目标 Clippy（`-D warnings`）和格式通过。日志 `verification/foldvia-final-tests.log`、`foldvia-final-clippy.log`、`foldvia-final-format.log`。
+- Release Workspace **163 通过、0 失败、23 默认忽略**（含 11 项更新模块测试）；全目标 Clippy（`-D warnings`）和格式通过。日志 `verification/foldvia-final-tests.log`、`foldvia-final-clippy.log`、`foldvia-final-format.log`。
 - relay-only、后台升级和四会话 QoS 矩阵为同一基线的上一轮结果，本轮未重跑，不作为软件更新/品牌改动的结论；日志保留原范围。
 - 完整 Release 构建通过，`foldvia-client.exe --version` 与 `foldvia-server.exe --version` 输出 `Foldvia 折距 0.1.0（线协议 5）`；客户端实际启动，窗口标题、任务栏/可执行文件图标、文件属性与关于页统一为 Foldvia 0.1.0，退出无 stderr。日志 `verification/foldvia-final-release.log`。
 - 本轮未重跑 2000 在线、WGC/H.264 硬件、Linux 实机、公网双机与长稳；旧报告保留原范围，不能当作本轮重验。

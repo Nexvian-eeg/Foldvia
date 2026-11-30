@@ -31,6 +31,17 @@ const API_BODY_LIMIT: usize = 1024 * 1024;
 const CHECKSUM_BODY_LIMIT: usize = 64 * 1024;
 const DOWNLOAD_LIMIT: u64 = 256 * 1024 * 1024;
 const NOTES_LIMIT: usize = 12_000;
+const REDIRECT_LIMIT: usize = 3;
+/// Release files may redirect from GitHub to its object CDN. Never follow a
+/// redirect to an unrelated host supplied by an update proxy.
+const TRUSTED_REDIRECT_HOSTS: [&str; 6] = [
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+    "gh-proxy.org",
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -211,12 +222,27 @@ pub fn download_url(source: UpdateSource, official: &str) -> Result<String, Upda
 }
 
 fn http_client(https_only: bool) -> Result<reqwest::Client, UpdateError> {
+    let redirects = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= REDIRECT_LIMIT {
+            return attempt.error("too many update redirects");
+        }
+        let trusted = attempt.url().scheme() == "https"
+            && attempt
+                .url()
+                .host_str()
+                .is_some_and(|host| TRUSTED_REDIRECT_HOSTS.contains(&host));
+        if trusted {
+            attempt.follow()
+        } else {
+            attempt.error("untrusted update redirect")
+        }
+    });
     reqwest::Client::builder()
         .user_agent(format!("Foldvia/{}", crate::APP_VERSION))
         .https_only(https_only)
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::limited(3))
+        .redirect(redirects)
         .build()
         .map_err(|_| UpdateError::Unavailable)
 }
@@ -1001,6 +1027,7 @@ mod tests {
         content_type: &'static str,
         body: Vec<u8>,
         delay: Option<Duration>,
+        location: Option<&'static str>,
     }
 
     impl Response {
@@ -1010,6 +1037,7 @@ mod tests {
                 content_type: "application/json",
                 body: body.as_bytes().to_vec(),
                 delay: None,
+                location: None,
             }
         }
         fn bytes(content_type: &'static str, body: Vec<u8>, delay: Option<Duration>) -> Self {
@@ -1018,6 +1046,7 @@ mod tests {
                 content_type,
                 body,
                 delay,
+                location: None,
             }
         }
         fn status(status: u16) -> Self {
@@ -1026,6 +1055,16 @@ mod tests {
                 content_type: "text/plain",
                 body: Vec::new(),
                 delay: None,
+                location: None,
+            }
+        }
+        fn redirect(location: &'static str) -> Self {
+            Self {
+                status: 302,
+                content_type: "text/plain",
+                body: Vec::new(),
+                delay: None,
+                location: Some(location),
             }
         }
     }
@@ -1074,8 +1113,12 @@ mod tests {
                         .to_string();
                     recorded.lock().unwrap().push(path.clone());
                     let response = handler(&path);
+                    let location = response
+                        .location
+                        .map(|value| format!("Location: {value}\r\n"))
+                        .unwrap_or_default();
                     let head = format!(
-                        "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n",
                         response.status,
                         response.content_type,
                         response.body.len()
@@ -1309,6 +1352,26 @@ mod tests {
             .await
             .unwrap_err(),
             UpdateError::InvalidResponse
+        );
+    }
+
+    #[tokio::test]
+    async fn untrusted_redirect_hosts_are_rejected() {
+        let fixture = fixture(Arc::new(|_| {
+            Response::redirect("https://example.com/arbitrary-executable.zip")
+        }))
+        .await;
+        let client = http_client(false).unwrap();
+        assert_eq!(
+            check(
+                &client,
+                &fixture.endpoints,
+                UpdateSource::GitHub,
+                &semver::Version::new(0, 1, 0)
+            )
+            .await
+            .unwrap_err(),
+            UpdateError::Network
         );
     }
 
