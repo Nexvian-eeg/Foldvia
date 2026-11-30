@@ -1,0 +1,60 @@
+[workspace]
+members = ["crates/protocol", "crates/core", "crates/transport", "crates/media", "crates/platform", "crates/server", "crates/client"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+foldvia-protocol = { path = "crates/protocol" }
+foldvia-core = { path = "crates/core" }
+foldvia-transport = { path = "crates/transport" }
+foldvia-media = { path = "crates/media" }
+foldvia-platform = { path = "crates/platform" }
+bytes = "1.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "io-util", "fs"] }
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
+rcgen = { version = "0.14", features = ["pem"] }
+sha2 = "0.10"
+hex = "0.4"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand = "0.8"
+zeroize = { version = "1", features = ["derive"] }
+snow = "0.10"
+axum = { version = "0.8", features = ["ws"] }
+tower = { version = "0.5", features = ["util", "limit"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+argon2 = "0.5"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+slint = { version = "1.14", default-features = false, features = ["std", "backend-winit", "renderer-software", "raw-window-handle-06", "compat-1-2"] }
+slint-build = "1.14"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+reed-solomon-erasure = "6"
+subtle = "2.6"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+if-addrs = "0.14"
+socket2 = "0.6"
+tempfile = "3"
+semver = "1"
+winresource = "0.1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+await_holding_lock = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -1,0 +1,361 @@
+{
+  "date": "2026-11-29",
+  "scope": "four separately authenticated selected-server relay sessions on one FIFO shaper; synthetic native UDP media, two production encrypted file downloads; not captured desktop, public NAT or whole-OS wire shaping",
+  "conditions": "application cap and shared access-leg FIFO both 30/40/80 Mbps or unlimited; impaired legs each 15-25ms, 1% random loss and periodic 15ms reordering",
+  "cases": [
+    {
+      "aggregate_payload_and_native_wire_bytes_per_second": 3298799.673010287,
+      "bulk_budget_bytes_per_second": 3375000,
+      "elapsed_seconds": 4.0008598,
+      "file_received_bytes": [
+        4652772,
+        4636389
+      ],
+      "impaired": false,
+      "mbps": 30,
+      "media": [
+        {
+          "loss": 0.0,
+          "p95_ms": 3.296,
+          "received": 1652,
+          "sent": 1652
+        },
+        {
+          "loss": 0.0,
+          "p95_ms": 3.231,
+          "received": 1655,
+          "sent": 1655
+        }
+      ],
+      "separately_authorized_sessions": 4,
+      "shaper_drops": 0,
+      "source_memberships_released": true
+    },
+    {
+      "aggregate_payload_and_native_wire_bytes_per_second": 1542286.1542527652,
+      "bulk_budget_bytes_per_second": 3375000,
+      "elapsed_seconds": 4.0000398,
+      "file_received_bytes": [
+        1081278,
+        1114044
+      ],
+      "impaired": true,
+      "mbps": 30,
+      "media": [
+        {
+          "loss": 0.018452380952380953,
+          "p95_ms": 60.132,
+          "received": 1649,
+          "sent": 1680
+        },
+        {
+          "loss": 0.021997621878715814,
+          "p95_ms": 60.441,
+          "received": 1645,
+          "sent": 1682
+        }
+      ],
+      "separately_authorized_sessions": 4,
+      "shaper_drops": 130,
+      "source_memberships_released": true
+    },
+    {
+      "aggregate_payload_and_native_wire_bytes_per_second": 4384570.0943731675,
+      "bulk_budget_bytes_per_second": 4500000,
+      "elapsed_seconds": 4.0008618,
+      "file_received_bytes": [
+        6815328,
+        6798945
+      ],
+      "impaired": false,
+      "mbps": 40,
+      "media": [
+        {
+          "loss": 0.0,
+          "p95_ms": 2.398,
+          "received": 1663,
+          "sent": 1663
+        },
+        {
+          "loss": 0.0,
+          "p95_ms": 2.34,
+          "received": 1660,
+          "sent": 1660
+        }
+      ],
+      "separately_authorized_sessions": 4,
+      "shaper_drops": 0,
+      "source_memberships_released": true
+    },
+    {
+      "aggregate_payload_and_native_wire_bytes_per_second": 1475519.5422012482,
+      "bulk_budget_bytes_per_second": 4500000,
+      "elapsed_seconds": 4.0018982,
+      "file_received_bytes": [
+        999363,
+        917448
+      ],
+      "impaired": true,
+      "mbps": 40,
+      "media": [
+        {
+          "loss": 0.027299703264094956,
+          "p95_ms": 60.947,
+          "received": 1639,
+          "sent": 1685
+        },
+        {
+          "loss": 0.017761989342806393,
+          "p95_ms": 60.89,
+          "received": 1659,
+          "sent": 1689
+        }
+      ],
+      "separately_authorized_sessions": 4,
+      "shaper_drops": 123,
+      "source_memberships_released": true
+    },
+    {
+      "aggregate_payload_and_native_wire_bytes_per_second": 8661920.18145448,
+      "bulk_budget_bytes_per_second": 9000000,
+      "elapsed_seconds": 4.0008271,
+      "file_received_bytes": [
+        15334488,
+        15318105
+      ],
+      "impaired": false,
+      "mbps": 80,
+      "media": [
+        {
+          "loss": 0.0,
+          "p95_ms": 0.417,
+          "received": 1693,
+          "sent": 1693
+        },
+        {
+          "loss": 0.0,
+          "p95_ms": 0.423,
+          "received": 1693,
+          "sent": 1693
+        }
+      ],
+      "separately_authorized_sessions": 4,
+      "shaper_drops": 0,
+      "source_memberships_released": true
+    },
+    {
+      "aggregate_payload_and_native_wire_bytes_per_second": 1483479.5040277129,
+      "bulk_budget_bytes_per_second": 9000000,
+      "elapsed_seconds": 4.00103,
+      "file_received_bytes": [
+        868299,
+        1064895
+      ],
+      "impaired": true,
+      "mbps": 80,
+      "media": [
+        {
+          "loss": 0.011813349084465446,
+          "p95_ms": 60.927,
+          "received": 1673,
+          "sent": 1693
+        },
+        {
+          "loss": 0.027170702894270527,
+          "p95_ms": 60.116,
+          "received": 1647,
+          "sent": 1693
+        }
+      ],
+      "separately_authorized_sessions": 4,
+      "shaper_drops": 126,
+      "source_memberships_released": true
+    },
+    {
+      "aggregate_payload_and_native_wire_bytes_per_second": 9386209.181692716,
+      "bulk_budget_bytes_per_second": null,
+      "elapsed_seconds": 4.0012622,
+      "file_received_bytes": [
+        16777216,
+        16777216
+      ],
+      "impaired": false,
+      "mbps": 0,
+      "media": [
+        {
+          "loss": 0.0,
+          "p95_ms": 0.794,
+          "received": 1693,
+          "sent": 1693
+        },
+        {
+          "loss": 0.0,
+          "p95_ms": 0.792,
+          "received": 1693,
+          "sent": 1693
+        }
+      ],
+      "separately_authorized_sessions": 4,
+      "shaper_drops": 0,
+      "source_memberships_released": true
+    },
+    {
+      "aggregate_payload_and_native_wire_bytes_per_second": 1524460.6374156596,
+      "bulk_budget_bytes_per_second": null,
+      "elapsed_seconds": 4.0009403,
+      "file_received_bytes": [
+        982980,
+        1114044
+      ],
+      "impaired": true,
+      "mbps": 0,
+      "media": [
+        {
+          "loss": 0.026580035440047254,
+          "p95_ms": 60.942,
+          "received": 1648,
+          "sent": 1693
+        },
+        {
+          "loss": 0.02067336089781453,
+          "p95_ms": 59.981,
+          "received": 1658,
+          "sent": 1693
+        }
+      ],
+      "separately_authorized_sessions": 4,
+      "shaper_drops": 128,
+      "source_memberships_released": true
+    }
+  ],
+  "hardware": {
+    "actual_reliable_clicks": 4,
+    "application_upload_limit_mbps": 30,
+    "cycles": [
+      {
+        "blocked_purposes_mask": 18,
+        "cycle": 0,
+        "detection_ms": 5057.5789,
+        "dropped": 561,
+        "feedback_passed": 358,
+        "reliable_file_bytes": 4099,
+        "reliable_file_ms": 21.3033,
+        "restored_after_fault_ms": null,
+        "route": "Relay",
+        "typed_failure": "实时媒体送达超时。",
+        "usable_after_authorization_and_route_ms": 8836.3964,
+        "viewer_final": {
+          "decoder_resets": 1,
+          "generation": 1,
+          "presented": 25,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        },
+        "viewer_ready": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 24,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        }
+      },
+      {
+        "blocked_purposes_mask": 4,
+        "cycle": 1,
+        "detection_ms": 5030.914,
+        "dropped": 1254,
+        "feedback_passed": 0,
+        "reliable_file_bytes": 4099,
+        "reliable_file_ms": 5.4696,
+        "restored_after_fault_ms": 13952.8392,
+        "route": "Relay",
+        "typed_failure": "实时反馈通道超时。",
+        "usable_after_authorization_and_route_ms": 8894.751,
+        "viewer_final": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 140,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        },
+        "viewer_ready": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 25,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        }
+      },
+      {
+        "cycle": 2,
+        "registration_ready_ms": 160.08079999999998,
+        "registration_refresh": true,
+        "restored_after_fault_ms": 13671.6645,
+        "route": "Relay",
+        "usable_after_authorization_and_route_ms": 8640.368499999999,
+        "viewer_final": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 25,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        },
+        "viewer_ready": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 25,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        }
+      },
+      {
+        "cycle": 3,
+        "normal_stop": true,
+        "restored_after_fault_ms": 8530.7422,
+        "route": "Relay",
+        "static_seconds": 6,
+        "usable_after_authorization_and_route_ms": 8370.5644,
+        "viewer_final": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 388,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        },
+        "viewer_ready": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 27,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        }
+      }
+    ],
+    "fresh_authorizations": 4,
+    "host_driver": "production video runtime owns media termination; test driver explicitly approves each fresh grant and does not reconnect",
+    "os_clipboard_access": false,
+    "saved_pixels": false,
+    "scope": "owned animated WGC window, production hardware H.264/native UDP/QUIC/Noise; actual controller application actor and explicit host-driver consent; restricted test NAT forces selected-server relay; no public WAN or screen-to-screen latency claim"
+  },
+  "raw": [
+    {
+      "sha256": "EB713EFEFFB25422E2BA610B46C6876505E9364E945175705E49F83B8A1C5F3A",
+      "path": "verification/global-qos/network-matrix.json"
+    },
+    {
+      "sha256": "DDAC1484BB0CAB9BD2E8513F14F2B75ACC792E8B74CF3CA7229A81DD4DAEBE6F",
+      "path": "verification/media-recovery/global-qos-current.json"
+    }
+  ],
+  "ui": {
+    "stderr_empty": true,
+    "upload_limit_mbps": 30,
+    "scope": "formal src Release client, independent offline loopback profile; native settings layout and save 30 Mbps verified; no account, session or OS clipboard action",
+    "normal_close": true
+  },
+  "limits": [
+    "No public NAT or 2000 simultaneous streaming claim",
+    "Synthetic network media and actual WGC recovery are separate workloads",
+    "Application TX admission, no server-wide or OS-wide wire shaping"
+  ]
+}

@@ -1,0 +1,166 @@
+name: Publish release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify tag matches the workspace version
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, tomllib
+          version = tomllib.loads(pathlib.Path("src/Cargo.toml").read_text())["workspace"]["package"]["version"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          if tag != f"v{version}":
+              raise SystemExit(f"tag {tag} does not match workspace version {version}")
+          print(version)
+          PY
+      - name: Prepare release notes
+        run: |
+          python3 - <<'PY'
+          import pathlib, tomllib, textwrap
+          version = tomllib.loads(pathlib.Path("src/Cargo.toml").read_text())["workspace"]["package"]["version"]
+          notes = f"""
+          Foldvia 折距 {version}
+
+          高性能跨平台远程互联软件。折叠距离，自由连接。 · Fold the Distance.
+
+          ## Windows 客户端
+          - 下载 `Foldvia-windows-x64.zip`，解压后运行 `foldvia-client.exe`。
+          - 首次启动会在当前用户配置目录创建独立设置，不读取旧版 .NET 数据。
+          - 客户端内置软件更新检查，只读取本仓库的正式 Release；更新包下载后校验 SHA-256，由用户手动运行安装。
+
+          ## 服务端
+          - Windows: `Foldvia-server-windows-x64.zip`
+          - Linux x64: `Foldvia-server-linux-x64.tar.gz`
+          - 使用 `FOLDVIA_DATA` 指定私有数据目录；旧 `REMOTELINK_RUST_DATA` 仍兼容。
+
+          ## 协议兼容
+          - 线协议 v5。客户端与服务端必须使用同一构建版本。
+          - 本版本不与协议 v3/v4 或旧 .NET 服务端兼容。
+
+          ## 说明
+          - 本版本为公开预览版。AV1 硬件端到端、公网对称 NAT、Linux 客户端实机与长时间稳定性仍按仓库文档的验收边界描述，不代表全部环境已验证。
+          """
+          pathlib.Path("release-notes.md").write_text(textwrap.dedent(notes).strip() + "\n")
+          PY
+      - name: Create or refresh the draft release
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" --draft --title "Foldvia 折距 ${tag#v}" --notes-file release-notes.md
+          else
+            gh release create "$tag" --draft --title "Foldvia 折距 ${tag#v}" --notes-file release-notes.md
+          fi
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: src
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Build Windows client and server
+        run: cargo build --workspace --release --locked
+      - name: Package Windows artifacts
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object { $_.name -eq 'foldvia-client' }).version
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          $client = Join-Path $out 'client'
+          $server = Join-Path $out 'server'
+          New-Item -ItemType Directory -Force $client, $server | Out-Null
+          Copy-Item 'target/release/foldvia-client.exe' (Join-Path $client 'foldvia-client.exe')
+          Copy-Item 'target/release/foldvia-server.exe' (Join-Path $server 'foldvia-server.exe')
+          $clientReadme = @(
+            "Foldvia 折距 $version — Windows 客户端",
+            "1. 解压后运行 foldvia-client.exe。",
+            "2. 更新检查仅访问 GitHub 正式 Release。",
+            "线协议 v5，客户端与服务端必须使用同一版本。"
+          ) -join "`n"
+          $serverReadme = @(
+            "Foldvia 折距 $version — Windows 服务端",
+            "设置 FOLDVIA_DATA 指向私有数据目录后运行 foldvia-server.exe。",
+            "HTTP 仅监听回环地址，HTTPS 由反向代理提供。"
+          ) -join "`n"
+          Set-Content -Path (Join-Path $client 'README.txt') -Value $clientReadme -Encoding UTF8
+          Set-Content -Path (Join-Path $server 'README.txt') -Value $serverReadme -Encoding UTF8
+          Compress-Archive -Path (Join-Path $client '*') -DestinationPath (Join-Path $out 'Foldvia-windows-x64.zip') -Force
+          Compress-Archive -Path (Join-Path $server '*') -DestinationPath (Join-Path $out 'Foldvia-server-windows-x64.zip') -Force
+          Get-ChildItem $out -Filter '*.zip' | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            Set-Content -Path (Join-Path $out 'SHA256SUMS-windows.txt') -Value "$hash  $($_.Name)" -Encoding ascii -Append
+          }
+      - name: Upload Windows assets to the draft release
+        run: |
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          gh release upload $env:GITHUB_REF_NAME `
+            (Join-Path $out 'Foldvia-windows-x64.zip') `
+            (Join-Path $out 'Foldvia-server-windows-x64.zip') `
+            (Join-Path $out 'SHA256SUMS-windows.txt') --clobber
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: src
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Build Linux server
+        run: cargo build --locked --release -p foldvia-server
+      - name: Package Linux server
+        run: |
+          set -euo pipefail
+          version=$(python3 - <<'PY'
+          import tomllib, pathlib
+          print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])
+          PY
+          )
+          mkdir -p artifacts/Foldvia-server-linux-x64
+          cp target/release/foldvia-server artifacts/Foldvia-server-linux-x64/
+          cat > artifacts/Foldvia-server-linux-x64/README.txt <<EOF
+          Foldvia 折距 $version — Linux x64 服务端
+          设置 FOLDVIA_DATA（目录权限 0700）后运行 ./foldvia-server。
+          HTTP 仅监听回环地址，HTTPS 由反向代理提供。线协议 v5。
+          EOF
+          tar -C artifacts -czf artifacts/Foldvia-server-linux-x64.tar.gz Foldvia-server-linux-x64
+          cd artifacts
+          sha256sum Foldvia-server-linux-x64.tar.gz > SHA256SUMS-linux.txt
+      - name: Upload Linux asset to the draft release
+        run: gh release upload "$GITHUB_REF_NAME" artifacts/Foldvia-server-linux-x64.tar.gz artifacts/SHA256SUMS-linux.txt --clobber
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Combine checksums and publish
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          gh release download "$GITHUB_REF_NAME" --dir artifacts --pattern '*.zip' --pattern '*.tar.gz' --clobber
+          cd artifacts
+          sha256sum Foldvia-windows-x64.zip Foldvia-server-windows-x64.zip Foldvia-server-linux-x64.tar.gz > SHA256SUMS.txt
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest

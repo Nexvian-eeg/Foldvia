@@ -1,0 +1,110 @@
+{
+  "date": "2026-11-28",
+  "scope": "Actual Windows hardware and local loopback; metadata only",
+  "ordinary_tests": 64,
+  "hardware_checks": 10,
+  "native_input": {
+    "samples": 64,
+    "p50_us": 2154,
+    "p95_us": 4387,
+    "max_us": 16923,
+    "leases": 5,
+    "coordinate_tolerance_px": 1,
+    "unicode_chunk_boundary": "verified",
+    "pause": "verified",
+    "release_and_drop": "verified",
+    "foreground_setup": "own fixture explicitly activated by test runner when Windows denied background activation",
+    "isolated_run_p95_us": 2785
+  },
+  "reliable_input": {
+    "ordered_batches": 64,
+    "local_quic_noise_rtt_p95_us": 99,
+    "concurrent": "file transfers plus independent UDP",
+    "os_injection_included": false
+  },
+  "native_viewer_to_source_input": {
+    "samples": 16,
+    "p50_us": 14809,
+    "p95_us": 30704,
+    "coordinate_positions": 4,
+    "coordinate_tolerance_px": 2,
+    "focus_setup_p95_us": 4003,
+    "scope": "SendInput at own viewer to source WndProc; excludes per-sample focus setup; includes test polling"
+  },
+  "gpu_benchmark": {
+    "height": 1080,
+    "native_wait_1ms_p95_us": 2064,
+    "results": [
+      {
+        "completed_fps": 60.13941117368877,
+        "decoder": "Microsoft H264 Video Decoder MFT",
+        "elapsed_seconds": 2.9930456,
+        "encode_decode_gpu_conversion_p50_us": 6827,
+        "encode_decode_gpu_conversion_p95_us": 8210,
+        "encoded_mbps": 4.008994717621409,
+        "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+        "frames": 180,
+        "gpu_input_copies": 0,
+        "max_pending_packets": 1,
+        "target_bitrate": 6000000
+      },
+      {
+        "completed_fps": 60.14163153754988,
+        "decoder": "Microsoft H264 Video Decoder MFT",
+        "elapsed_seconds": 2.9929351,
+        "encode_decode_gpu_conversion_p50_us": 7087,
+        "encode_decode_gpu_conversion_p95_us": 7769,
+        "encoded_mbps": 8.018197253926422,
+        "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+        "frames": 180,
+        "gpu_input_copies": 0,
+        "max_pending_packets": 1,
+        "target_bitrate": 12000000
+      },
+      {
+        "completed_fps": 60.13819355958702,
+        "decoder": "Microsoft H264 Video Decoder MFT",
+        "elapsed_seconds": 2.9931062,
+        "encode_decode_gpu_conversion_p50_us": 7135,
+        "encode_decode_gpu_conversion_p95_us": 7908,
+        "encoded_mbps": 13.363869280682389,
+        "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+        "frames": 180,
+        "gpu_input_copies": 0,
+        "max_pending_packets": 1,
+        "target_bitrate": 20000000
+      }
+    ],
+    "scheduling": "production high-resolution native wait plus active media timer lease",
+    "scope": "paced 1080p60 preloaded moving synthetic textures -> hardware H.264 -> GPU decode -> GPU BGRA, completion query; no desktop, network, swapchain or UI",
+    "sleep_1ms_p95_us": 2084,
+    "target_fps": 60,
+    "width": 1920
+  },
+  "ui": {
+    "source": "src/rust/target/release/remotelink-client.exe",
+    "home": "natural first paint, connected guest host, remote control and file buttons",
+    "settings": "server selection remains in settings",
+    "files": "renders",
+    "exit": "Alt+F4, process absent",
+    "stderr_bytes": 0,
+    "server_cleanup": "verified executable then stopped",
+    "date": "2026-11-28"
+  },
+  "limitations": [
+    "One Windows machine; no public NAT, relay, two-device input or Linux runtime acceptance",
+    "WGC live-source observations varied approximately 55-60 fps; no universal stable 60 fps claim",
+    "High-resolution native wait does not establish background Tokio UDP pacing precision",
+    "No clipboard, audio or AV1 product integration"
+  ],
+  "logs": [
+    "verification/input-timing-tests.log",
+    "verification/input-platform-hardware-isolated.log",
+    "verification/input-reliable-final.log",
+    "verification/input-timing-gpu.log",
+    "verification/input-timing-wgc.log",
+    "verification/input-timing-video.log",
+    "verification/input-timing-build.log",
+    "verification/input-timing-clippy.log"
+  ]
+}

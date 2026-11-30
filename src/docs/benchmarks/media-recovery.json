@@ -1,0 +1,133 @@
+{
+  "date": "2026-11-29",
+  "source_phase": "Independent login/registration lifetime; production controller native-media outage recovery",
+  "raw_artifact": "verification/media-recovery/before-registration-session.json",
+  "raw_sha256": "AC4E02229D6EC6040AEDC3CDA3A3FC38A29DF7E2F3E54A21491B5E332141A221",
+  "log": "verification/login-lifetime-media-hardware.log",
+  "scope": "owned animated WGC window, production hardware H.264/native UDP/QUIC/Noise; actual controller application actor and explicit host-driver consent; restricted test NAT forces selected-server relay; no public WAN or screen-to-screen latency claim",
+  "host_driver": "production video runtime owns media termination; test driver explicitly approves each fresh grant and does not reconnect",
+  "fresh_authorizations": 3,
+  "actual_reliable_clicks": 3,
+  "cycles": [
+    {
+      "blocked_purposes_mask": 18,
+      "cycle": 0,
+      "detection_ms": 5041.4341,
+      "dropped": 570,
+      "feedback_passed": 358,
+      "reliable_file_bytes": 4099,
+      "reliable_file_ms": 10.1458,
+      "restored_after_fault_ms": null,
+      "route": "Relay",
+      "typed_failure": "实时媒体送达超时。",
+      "usable_after_authorization_and_route_ms": 8840.7405,
+      "viewer_final": {
+        "decoder_resets": 1,
+        "generation": 1,
+        "presented": 26,
+        "receive_capacity_drops": 0,
+        "udp_overruns": 0
+      },
+      "viewer_ready": {
+        "decoder_resets": 0,
+        "generation": 1,
+        "presented": 26,
+        "receive_capacity_drops": 0,
+        "udp_overruns": 0
+      }
+    },
+    {
+      "blocked_purposes_mask": 4,
+      "cycle": 1,
+      "detection_ms": 4987.6491,
+      "dropped": 1222,
+      "feedback_passed": 0,
+      "reliable_file_bytes": 4099,
+      "reliable_file_ms": 6.1147,
+      "restored_after_fault_ms": 13593.9363,
+      "route": "Relay",
+      "typed_failure": "实时反馈通道超时。",
+      "usable_after_authorization_and_route_ms": 8551.661100000001,
+      "viewer_final": {
+        "decoder_resets": 0,
+        "generation": 1,
+        "presented": 141,
+        "receive_capacity_drops": 0,
+        "udp_overruns": 0
+      },
+      "viewer_ready": {
+        "decoder_resets": 0,
+        "generation": 1,
+        "presented": 29,
+        "receive_capacity_drops": 0,
+        "udp_overruns": 0
+      }
+    },
+    {
+      "cycle": 2,
+      "normal_stop": true,
+      "restored_after_fault_ms": 13820.6715,
+      "route": "Relay",
+      "static_seconds": 6,
+      "usable_after_authorization_and_route_ms": 8832.704,
+      "viewer_final": {
+        "decoder_resets": 0,
+        "generation": 1,
+        "presented": 393,
+        "receive_capacity_drops": 0,
+        "udp_overruns": 0
+      },
+      "viewer_ready": {
+        "decoder_resets": 0,
+        "generation": 1,
+        "presented": 28,
+        "receive_capacity_drops": 0,
+        "udp_overruns": 0
+      }
+    }
+  ],
+  "saved_pixels": false,
+  "os_clipboard_access": false,
+  "earlier_production_failures": [
+    {
+      "log": "verification/media-recovery-before-fix.log",
+      "phase": "Feedback alone treated as delivery",
+      "dropped_media_packets": 901,
+      "feedback_passed": 572,
+      "reliable_file_ms": 4.994,
+      "no_failure_within_seconds": 8
+    },
+    {
+      "log": "verification/media-recovery-rendered.log",
+      "diagnosis": "verification/media-recovery-render-diagnosis.log",
+      "phase": "Receive capacity pressure incorrectly terminated the session",
+      "failure": "media resource limit reached; relay ended with code 0"
+    }
+  ],
+  "fixture_preparation_logs": [
+    "verification/media-recovery-build-first.log",
+    "verification/media-recovery-path-diagnosis.log"
+  ],
+  "checks": {
+    "workspace_passed": 122,
+    "workspace_ignored": 18,
+    "final_core_library_passed": 18,
+    "final_core_library_ignored": 1,
+    "final_observer_pinned_certificate_regression_passed": 1,
+    "counts_overlap": true,
+    "ordinary_test_catalog_count": 122,
+    "clippy": "passed",
+    "release": "passed",
+    "format": "passed",
+    "source_client_inspection": "passed",
+    "dist_unchanged": true
+  },
+  "limits": "One local owned-window run with restricted test NAT. Recovery times include explicit new consent and LAN/P2P/Relay attempts; not public WAN, objective quality, cross-registration recovery or large-scale media acceptance.",
+  "previous_source_evidence": {
+    "phase": "906eb96",
+    "raw_artifact": "verification/media-recovery/before-login-lifetime.json",
+    "raw_sha256": "181BCB9F2988E793145B936102172C2FC0AC212341C65AE189E368B4B65F8E89",
+    "log": "verification/media-fault-hardware-final.log"
+  },
+  "superseded_for_registration_recovery_by": "registration-session-recovery.json"
+}

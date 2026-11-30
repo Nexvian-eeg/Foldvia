@@ -1,0 +1,62 @@
+{
+  "date": "2026-11-29",
+  "source_phase": "Actor-owned login intent, immediate local logout and independent device reads",
+  "tests": "crates/server/tests/registration_recovery.rs",
+  "cases": [
+    "Memory-only login survives real signed registration replacement; actual password reset prevents reuse",
+    "Delayed real logout response: local erasure and outgoing disconnect precede response; no revival on new registration",
+    "Logout during held registration cancels the old restore; refresh remains signed out and reports unconfirmed remote revocation",
+    "Device-list 503 retains successful authentication; actual token revocation returns 401 and clears local login"
+  ],
+  "ordinary_workspace_passed": 122,
+  "ordinary_workspace_ignored": 18,
+  "workspace_log": "verification/login-lifetime-final-workspace.log",
+  "all_target_clippy": "passed",
+  "clippy_log": "verification/registration-source-final-clippy.log",
+  "release": "passed",
+  "release_log": "verification/login-lifetime-release.log",
+  "format": "passed",
+  "source_client_platform_inspection": "passed",
+  "dist_unchanged": true,
+  "first_failed_checks": {
+    "log": "verification/registration-before-fix.log",
+    "failures": 2,
+    "reasons": [
+      "Protected credential retained while waiting for remote logout",
+      "remember=false incorrectly caused logout after valid registration replacement"
+    ]
+  },
+  "actual_server_restart": {
+    "source": "crates/server/tests/server_restart.rs",
+    "raw_artifact": "verification/server-restart/current.json",
+    "raw_sha256": "DBAD0F32980BC1BA65399CDB4BA80F4BEE6043F21E7064487D0B81E3AE8534B7",
+    "result": {
+      "account_persisted_client_side": false,
+      "new_authorized_relay_bytes": 4113,
+      "old_active_session_automatically_restored": false,
+      "old_session_scope": "no pre-crash active session; explicit new connection after registration",
+      "public_wan_test": false,
+      "quic_certificate_changed": true,
+      "registration_and_memory_login_restored_ms": 3045.6853,
+      "scope": "actual owned source-built Rust service killed and restarted on the same private SQLite data; production controller, real authorization/consent and Quinn/Noise relay",
+      "server_identity_preserved": true,
+      "server_processes_cleaned": true
+    },
+    "standalone_log": "verification/registration-server-restart.log",
+    "latest_log": "verification/login-lifetime-final-workspace.log",
+    "first_fixture_failure": "verification/registration-server-restart-fixture.log",
+    "fixture_correction": "wait for the actual initial directory result before submitting download; production busy guard unchanged"
+  },
+  "media_fault_report": "media-recovery.json",
+  "limits": [
+    "No pre-crash active session; explicit new consent and connection after re-registration",
+    "Existing session intents across registration epochs still end rather than bypass revoked grants or changed verification codes",
+    "Local loopback processes and own files; not production, public WAN/NAT or large-scale concurrency",
+    "Offline logout reports remote revocation as unconfirmed; no claim that a disconnected server revoked its old token",
+    "Actual account-dialog UI and OS clipboard were not automated"
+  ],
+  "unchanged_gates": [
+    "Existing 2000-online and bandwidth-matrix reports retained, not repeated for login-only changes",
+    "No numerical hardware or transport acceptance gates weakened"
+  ]
+}

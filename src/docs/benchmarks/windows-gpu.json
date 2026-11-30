@@ -1,0 +1,224 @@
+{
+  "scope": "Local Windows hardware validation; metadata only, no captured pixels",
+  "wgc_live": {
+    "capabilities": {
+      "cursor_control": true,
+      "dirty_regions": false,
+      "frame_rate_control": false
+    },
+    "capture_wait_p95_us": 708,
+    "codec_gpu_p95_us": 5955,
+    "compositor_to_gpu_p95_us": 139,
+    "decoder": "Microsoft H264 Video Decoder MFT",
+    "duplicate_timestamp_frames": 0,
+    "encoded_bytes": 749935,
+    "encoded_size": [
+      938,
+      588
+    ],
+    "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+    "fixture_codec_bgra_verified": true,
+    "fps": 60.31226979246397,
+    "frames": 120,
+    "future_stamp_frames": 120,
+    "gpu_input_copies": 0,
+    "mailbox_age_p95_us": 6120,
+    "rate_gate_passed": true,
+    "scope": "independently rendered 60 fps own GPU window -> WGC -> hardware H.264 -> GPU decode/BGRA; signed compositor QPC delta to GPU completion; no network or display swapchain; first own fixture pixels checked",
+    "seconds": 1.9896449,
+    "source_age_min_us": -11284,
+    "source_age_p95_us": -4981,
+    "source_displayed": 121,
+    "source_present_calls": 120,
+    "source_present_fps": 60.31226979246397,
+    "source_size": [
+      938,
+      589
+    ],
+    "source_sync_interval": 0,
+    "stats": {
+      "clipped": 0,
+      "delivered": 121,
+      "received": 384,
+      "replaced": 261
+    }
+  },
+  "wgc_lifecycle": {
+    "cycles": 12,
+    "displays": [
+      {
+        "adapter": "Intel(R) UHD Graphics",
+        "origin": [
+          0,
+          0
+        ],
+        "rotation": 1,
+        "size": [
+          2560,
+          1600
+        ],
+        "vendor": 32902
+      }
+    ],
+    "hardware_adapters": [
+      {
+        "dedicated_bytes": 134217728,
+        "device": 39520,
+        "name": "Intel(R) UHD Graphics",
+        "vendor": 32902
+      },
+      {
+        "dedicated_bytes": 6287261696,
+        "device": 9568,
+        "name": "NVIDIA GeForce RTX 3060 Laptop GPU",
+        "vendor": 4318
+      },
+      {
+        "dedicated_bytes": 134217728,
+        "device": 39520,
+        "name": "Intel(R) UHD Graphics",
+        "vendor": 32902
+      }
+    ],
+    "process_handle_samples_after_warmup": [
+      413,
+      413
+    ],
+    "scope": "real own window, repeated resize/open/stop and every physically attached display; no desktop pixels read back",
+    "shutdown_with_held_frame_verified": true
+  },
+  "wgc_quality": {
+    "encoded_bytes": 6369,
+    "encoded_size": [
+      938,
+      588
+    ],
+    "gpu_input_copies": 0,
+    "mae_gate": 6,
+    "native_surface_size": [
+      970,
+      621
+    ],
+    "padded_content_rect_verified": true,
+    "psnr_gate_db": 32,
+    "rgb_mean_absolute_error": 0.676129898013956,
+    "rgb_psnr_db": 38.64293730765938,
+    "sampled_rgb_components": 1117800,
+    "scope": "own native GPU window SDR color bars captured by WGC and compared with hardware H.264 GPU decode; fixture-only readback; no desktop pixels, network or display",
+    "source_size": [
+      938,
+      589
+    ],
+    "target_bitrate": 6000000
+  },
+  "wgc_adapters": {
+    "adapters": [
+      {
+        "adapter": "Intel(R) UHD Graphics",
+        "fixture_bgra": [
+          191,
+          128,
+          64,
+          255
+        ],
+        "luid": 65707,
+        "vendor": 32902
+      },
+      {
+        "adapter": "NVIDIA GeForce RTX 3060 Laptop GPU",
+        "fixture_bgra": [
+          191,
+          128,
+          64,
+          255
+        ],
+        "luid": 70726,
+        "vendor": 4318
+      },
+      {
+        "adapter": "Intel(R) UHD Graphics",
+        "fixture_bgra": [
+          191,
+          128,
+          64,
+          255
+        ],
+        "luid": 97898,
+        "vendor": 32902
+      }
+    ],
+    "scope": "real owned GPU window captured on each explicitly selected hardware adapter; OS cross-GPU copies are not observable or claimed absent"
+  },
+  "wgc_desktop_initial": {
+    "backend": "Windows.Graphics.Capture",
+    "capabilities": {
+      "cursor_control": true,
+      "dirty_regions": false,
+      "frame_rate_control": false
+    },
+    "capture_timing": "mailbox pickup after codec initialization; excludes OS capture age",
+    "capture_us": 545,
+    "decoder": "Microsoft H264 Video Decoder MFT",
+    "encoded_bytes": 82920,
+    "encoded_size": [
+      1280,
+      800
+    ],
+    "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+    "first_frame_complete_us": 32978,
+    "gpu_input_copies": 0,
+    "keyframe": true,
+    "scope": "actual WGC desktop -> hardware H.264 -> GPU decode/BGRA; one initial frame, no CPU readback, network or swapchain",
+    "source_size": [
+      2560,
+      1600
+    ]
+  },
+  "h264_1080p60": {
+    "height": 1080,
+    "results": [
+      {
+        "completed_fps": 60.217038263779536,
+        "decoder": "Microsoft H264 Video Decoder MFT",
+        "elapsed_seconds": 2.9891872,
+        "encode_decode_gpu_conversion_p50_us": 4924,
+        "encode_decode_gpu_conversion_p95_us": 6364,
+        "encoded_mbps": 4.014169470550389,
+        "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+        "frames": 180,
+        "gpu_input_copies": 0,
+        "max_pending_packets": 1,
+        "target_bitrate": 6000000
+      },
+      {
+        "completed_fps": 60.207444750889195,
+        "decoder": "Microsoft H264 Video Decoder MFT",
+        "elapsed_seconds": 2.9896635,
+        "encode_decode_gpu_conversion_p50_us": 5087,
+        "encode_decode_gpu_conversion_p95_us": 6511,
+        "encoded_mbps": 8.026971597305183,
+        "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+        "frames": 180,
+        "gpu_input_copies": 0,
+        "max_pending_packets": 1,
+        "target_bitrate": 12000000
+      },
+      {
+        "completed_fps": 60.18595051270405,
+        "decoder": "Microsoft H264 Video Decoder MFT",
+        "elapsed_seconds": 2.9907312,
+        "encode_decode_gpu_conversion_p50_us": 4869,
+        "encode_decode_gpu_conversion_p95_us": 5927,
+        "encoded_mbps": 13.374481798966086,
+        "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+        "frames": 180,
+        "gpu_input_copies": 0,
+        "max_pending_packets": 1,
+        "target_bitrate": 20000000
+      }
+    ],
+    "scope": "paced 1080p60 preloaded moving synthetic textures -> hardware H.264 -> GPU decode -> GPU BGRA, completion query; no desktop, network, swapchain or UI",
+    "target_fps": 60,
+    "width": 1920
+  }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "foldvia-media"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+[dependencies]
+foldvia-protocol.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+opus = "0.4"
+reed-solomon-erasure.workspace = true
+[[bench]]
+name = "pipeline"
+harness = false
+[lints]
+workspace = true

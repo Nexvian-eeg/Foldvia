@@ -1,0 +1,50 @@
+{
+  "date": "2026-11-28",
+  "scope": "unmodified Release client with isolated loopback Rust service/peer, real account/DPAPI, grants, QUIC/Noise and owned fixture files",
+  "fixture": "crates/server/examples/file_ui_fixture.rs",
+  "fixture_payload_budget_bytes_per_second": 262144,
+  "not_a_network_benchmark": true,
+  "natural_first_frame": true,
+  "real_file_session_from_device_list": true,
+  "browsing_while_transfer_active": true,
+  "first_completed_download_bytes": 4194311,
+  "initial_cancel_attempt": "4 MiB transfer completed before click; not counted as cancellation",
+  "final_ui_cancel": {
+    "drafts_absent": true,
+    "target_absent": true,
+    "total_bytes": 16777219,
+    "progress_bar_fully_visible": true,
+    "connection_preserved": true,
+    "observed_processed_bytes": 2850642
+  },
+  "download_after_cancel": {
+    "bytes": 4194311,
+    "same_session": true,
+    "sha256": "2079CEC35A4239F53A33AB4510934BAA710CADBC5699372E4B311863408FBE51",
+    "verified": true
+  },
+  "existing_target_rejected": true,
+  "file_unchanged": true,
+  "default_size_checked": true,
+  "minimum_size_verified": false,
+  "layout_fixture": {
+    "active_cancel_visible": true,
+    "commit_cancel_disabled": true,
+    "scroll_last_item_checked": true,
+    "scope": "synthetic labels in same compiled Slint view, no network or clipboard operations",
+    "sessions": 8
+  },
+  "fixture_setup_corrections": [
+    "separate login token per bound fixture device; token reuse was correctly rejected",
+    "explicit files-only consent for the fixture client identity"
+  ],
+  "client_exit_code": 0,
+  "client_stderr_empty": true,
+  "not_tested": [
+    "UI upload or delete",
+    "user authentication dialogs",
+    "OS clipboard read/write",
+    "physical multimonitor",
+    "public-network or two-machine operation"
+  ]
+}

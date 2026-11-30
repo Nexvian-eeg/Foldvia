@@ -1,0 +1,7 @@
+/target/
+/verification/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.key
+/.cargo/config.toml

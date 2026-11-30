@@ -1,0 +1,252 @@
+{
+  "date": "2026-11-29",
+  "source_phase": "Scoped registration recovery, stable local ConnectionId, cold-start retry, retained retirement reason and explicit retirement of actual relay connections",
+  "ordinary_workspace": {
+    "log": "verification/connection-lifetime-final-workspace.log",
+    "passed": 128,
+    "failed": 0,
+    "ignored": 18
+  },
+  "workspace_source_scope": "Full stable-ConnectionId regression before final cold-start/retirement/actual-connection shutdown corrections; final affected checks and hardware below compile those corrections",
+  "final_affected_checks": {
+    "log": "verification/registration-connection-final.log",
+    "passed": 15,
+    "failed": 0,
+    "ignored": 4
+  },
+  "affected_check_scope": "Seven server unit checks, six real registration/account application checks, two owned service-process restart checks; overlapping the workspace count",
+  "hardware_check": {
+    "log": "verification/registration-session-hardware-complete.log",
+    "passed": 1,
+    "failed": 0,
+    "ignored": 0
+  },
+  "hardware": {
+    "artifact": {
+      "path": "verification/media-recovery/current.json",
+      "sha256": "ED56CA57A642A8B143576DE05F1B143D75FAF9C77796735F0C1B8C52B20FD071"
+    },
+    "actual_reliable_clicks": 4,
+    "cycles": [
+      {
+        "blocked_purposes_mask": 18,
+        "cycle": 0,
+        "detection_ms": 5063.1215999999995,
+        "dropped": 579,
+        "feedback_passed": 358,
+        "reliable_file_bytes": 4099,
+        "reliable_file_ms": 5.5291999999999994,
+        "restored_after_fault_ms": null,
+        "route": "Relay",
+        "typed_failure": "实时媒体送达超时。",
+        "usable_after_authorization_and_route_ms": 7449.3679,
+        "viewer_final": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 28,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        },
+        "viewer_ready": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 25,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        }
+      },
+      {
+        "blocked_purposes_mask": 4,
+        "cycle": 1,
+        "detection_ms": 4978.5175,
+        "dropped": 1260,
+        "feedback_passed": 0,
+        "reliable_file_bytes": 4099,
+        "reliable_file_ms": 6.3589,
+        "restored_after_fault_ms": 14011.859400000001,
+        "route": "Relay",
+        "typed_failure": "实时反馈通道超时。",
+        "usable_after_authorization_and_route_ms": 8948.1635,
+        "viewer_final": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 141,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        },
+        "viewer_ready": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 28,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        }
+      },
+      {
+        "cycle": 2,
+        "registration_ready_ms": 152.6183,
+        "registration_refresh": true,
+        "restored_after_fault_ms": 13596.028499999999,
+        "route": "Relay",
+        "usable_after_authorization_and_route_ms": 8617.082699999999,
+        "viewer_final": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 29,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        },
+        "viewer_ready": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 29,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        }
+      },
+      {
+        "cycle": 3,
+        "normal_stop": true,
+        "restored_after_fault_ms": 8515.8665,
+        "route": "Relay",
+        "static_seconds": 6,
+        "usable_after_authorization_and_route_ms": 8363.1846,
+        "viewer_final": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 391,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        },
+        "viewer_ready": {
+          "decoder_resets": 0,
+          "generation": 1,
+          "presented": 28,
+          "receive_capacity_drops": 0,
+          "udp_overruns": 0
+        }
+      }
+    ],
+    "fresh_authorizations": 4,
+    "host_driver": "production video runtime owns media termination; test driver explicitly approves each fresh grant and does not reconnect",
+    "os_clipboard_access": false,
+    "saved_pixels": false,
+    "scope": "owned animated WGC window, production hardware H.264/native UDP/QUIC/Noise; actual controller application actor and explicit host-driver consent; restricted test NAT forces selected-server relay; no public WAN or screen-to-screen latency claim"
+  },
+  "actual_process_restart": {
+    "artifact": {
+      "path": "verification/server-restart/active-recovery.json",
+      "sha256": "7F7C4A7AD35EBA39AA78C3C4B7F1881C97BBE1C906CA440F639FAED37D35E8A3"
+    },
+    "account_persisted_client_side": false,
+    "file_bytes_each_session": 16403,
+    "gpu_media_test": false,
+    "new_consent_required": true,
+    "new_session_id": true,
+    "normal_disconnect_did_not_reconnect": true,
+    "outage_to_fresh_consent_ms": 9246.7108,
+    "outage_to_new_file_verified_ms": 9586.5249,
+    "public_wan_test": false,
+    "scope": "two production application actors and owned source-built server process killed with an active managed files session; same private SQLite directory, 5s outage, fresh explicit consent, real encrypted file before/after",
+    "server_processes_cleaned": true
+  },
+  "pre_restart_local_connection_handle_closes_restored_security_session": true,
+  "consent_scope": "Test drivers explicitly submit production Decide for each fresh authorization; no production auto-approval hook or manual account-dialog UI claim",
+  "earlier_host_registration_relay_sample": {
+    "artifact": {
+      "path": "verification/server-restart/relay-registration.json",
+      "sha256": "72943F307920348B54A25442CFF4B8EBD087D819388A6B0D6D4EAFB943E226B6"
+    },
+    "source_scope": "Full workspace stage before final actual-connection close ordering corrections; final hardware verifies current relay retirement",
+    "file_bytes": 8223,
+    "gpu_media_test": false,
+    "new_confirmation": true,
+    "new_session_id": true,
+    "policy_revocation_terminal": true,
+    "public_wan_test": false,
+    "restored_and_file_verified_ms": 7614.164,
+    "scope": "two production application actors behind restricted localhost NAT; selected-server Quinn/Noise relay, host registration refresh, fresh explicit consent, real file, then inbound policy revocation"
+  },
+  "format": {
+    "passed": true,
+    "log": "verification/registration-product-format.log"
+  },
+  "clippy": {
+    "passed": true,
+    "log": "verification/registration-product-clippy.log",
+    "all_targets": true,
+    "deny_warnings": true
+  },
+  "release": {
+    "passed": true,
+    "log": "verification/registration-product-release.log"
+  },
+  "client": {
+    "passed": true,
+    "log": "verification/registration-product-client.log",
+    "command": "target/release/remotelink-client.exe --inspect-platform",
+    "scope": "Source-built binary platform inspection; main-window disconnect behavior is covered at actor level, not manually clicked"
+  },
+  "dist": {
+    "unchanged": true,
+    "artifact": {
+      "path": "verification/dist-registration-product-final.json",
+      "sha256": "41CE0B2ECA2AD1857A1CF9650AAD17D2E1A6C95D93FAA3DDAA5A8DEEC96FEEEA"
+    },
+    "files": [
+      {
+        "Path": "RemoteLink-Controller-win-x64-2026-11-24-1512.zip",
+        "Length": 137813536,
+        "Hash": "D739EF6AD30A7506996AD691FB65C9C4900BA0C5408DFE4B2189795A938F43DA"
+      },
+      {
+        "Path": "RemoteLink-Controller-win-x64.zip",
+        "Length": 129425958,
+        "Hash": "D7F86C69C33E9A67AA7A1FCC9F83D37FEA9EA0A9537F7BF04352AF1C464CA419"
+      }
+    ]
+  },
+  "failed_iterations": [
+    {
+      "log": "verification/session-registration-workspace.log",
+      "cause": "Fixture attempted to bind one login token to two devices; fixed fixture to use independent actual logins, production isolation unchanged"
+    },
+    {
+      "log": "verification/session-registration-final-workspace.log",
+      "cause": "Old epoch assertion expected Expired; updated specifically to RegistrationExpired, account logout still requires permanent Expired"
+    },
+    {
+      "log": "verification/registration-session-hardware.log",
+      "cause": "Test NAT UDP 10054 panic and loss of unavailable close reason"
+    },
+    {
+      "log": "verification/registration-retirement-before-fix.log",
+      "cause": "One endpoint finish erased authenticated registration-loss reason; original deadline/quota/auth revocation checks retained"
+    },
+    {
+      "log": "verification/registration-session-hardware-final.log",
+      "cause": "Relay ended with code 0; PeerNode endpoint shutdown did not retire separately owned actual relay connection"
+    },
+    {
+      "log": "verification/registration-session-hardware-connection.log",
+      "cause": "Actual network-unavailable close passed; fixture expected one Chinese message for different recovery phases; replaced label dependency with stronger disabled-action/cleared-transfer/clipboard assertions"
+    }
+  ],
+  "limits": [
+    "Local actual sockets and owned processes, restricted test NAT and owned WGC window; not public two-device or carrier/symmetric NAT acceptance",
+    "Actual-process restart uses files; WGC check covers controller registration refresh, not a captured desktop across both actors service-process restart",
+    "Source status v4 and Admission extensions require matching Rust builds; no old-client compatibility layer or production deployment",
+    "Host re-registration invalidates old code/PIN/invitation proofs; no promotion to Managed target or bypass of current consent",
+    "No screen-to-screen latency, objective visual quality, AV1/audio or isolated server RSS claim",
+    "No cross-session QoS acceptance or large simultaneous reconnect storm test"
+  ],
+  "unchanged_performance_reports": [
+    "server-capacity.json",
+    "relay-network-matrix.json",
+    "relay-hardware-current.json"
+  ],
+  "previous_media_artifact": {
+    "path": "verification/media-recovery/before-registration-session.json",
+    "sha256": "AC4E02229D6EC6040AEDC3CDA3A3FC38A29DF7E2F3E54A21491B5E332141A221"
+  }
+}

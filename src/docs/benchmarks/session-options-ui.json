@@ -1,0 +1,45 @@
+{
+  "date": "2026-11-28",
+  "binary": "src/rust/target/release/remotelink-client.exe",
+  "service": "local isolated v3 service on loopback; no production access",
+  "natural_starts_checked": 2,
+  "quality_save_reload": {
+    "bitrate": 4000000,
+    "max_height": 720,
+    "fps": 30,
+    "max_width": 1280
+  },
+  "named_display_persisted": true,
+  "display_refresh_preserved_selection": true,
+  "native_picker": {
+    "unicode_file_selected": true,
+    "directory_cancel_preserved_empty": true,
+    "directory_selected": true,
+    "selection_did_not_transfer": true,
+    "paths": "only owned fixture under src/rust/verification/gui",
+    "index_click": "automation helper DPI coordinate mismatch; recovered using fresh modal screenshot coordinates",
+    "file_cancel_preserved_previous": true
+  },
+  "layout": {
+    "long_names_elided": true,
+    "scope": "native compiled layout only; no service or clipboard implementation mocked into production",
+    "separate_fixture": "crates/client/examples/session_layout.rs",
+    "pending_text_actions_visible": true,
+    "first_and_last_disconnect_visible": true,
+    "fixed_height_path_rows": true,
+    "synthetic_sessions": 8,
+    "scrolling_checked": true
+  },
+  "production_ui_exits": [
+    0,
+    0
+  ],
+  "layout_exit": 0,
+  "stderr_empty": true,
+  "not_tested": [
+    "UI login/recovery/security toggles",
+    "actual multimonitor hotplug",
+    "real two-machine or public networks",
+    "OS clipboard read/write"
+  ]
+}

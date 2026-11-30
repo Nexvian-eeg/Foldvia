@@ -1,0 +1,48 @@
+[package]
+name = "foldvia-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+[dependencies]
+foldvia-protocol.workspace = true
+foldvia-transport.workspace = true
+quinn.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tower.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+argon2.workspace = true
+rand.workspace = true
+sha2.workspace = true
+hex.workspace = true
+ed25519-dalek.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+subtle.workspace = true
+[dev-dependencies]
+reqwest.workspace = true
+foldvia-media.workspace = true
+foldvia-core.workspace = true
+foldvia-platform.workspace = true
+bytes.workspace = true
+[target.'cfg(windows)'.dev-dependencies]
+clipboard-win = "5.4"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+[[bench]]
+name = "dual_plane"
+harness = false
+[[bench]]
+name = "shared_link"
+harness = false
+[[bench]]
+name = "network_matrix"
+harness = false
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+[lints]
+workspace = true

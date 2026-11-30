@@ -1,0 +1,48 @@
+{
+  "date": "2026-11-28",
+  "platform": "Windows x64 GNU",
+  "slint": "1.16.1",
+  "ui_renderer": "winit-software (only compiled renderer)",
+  "native_video": "unchanged D3D11 WGC and hardware H.264 encode/decode; separate native viewport",
+  "natural_startups": [
+    {
+      "resized_or_activated_before_capture": false,
+      "profile": "existing",
+      "exit_code": 0
+    },
+    {
+      "resized_or_activated_before_capture": false,
+      "profile": "new identity and settings fixture",
+      "exit_code": 0
+    },
+    {
+      "resized_or_activated_before_capture": false,
+      "profile": "restarted new fixture",
+      "exit_code": 0
+    }
+  ],
+  "pages": [
+    "home with Chinese labels",
+    "settings with clipboard permission default off and manual confirmation description",
+    "sessions and files empty state"
+  ],
+  "stderr_bytes": [
+    0,
+    0,
+    0
+  ],
+  "idle": {
+    "wall_seconds": 45.1132706,
+    "cpu_seconds": 0.03125,
+    "cpu_percent_one_core": 0.06927008302519304,
+    "logical_cpus": 16,
+    "working_set_bytes": 30388224,
+    "private_bytes": 13668352,
+    "scenario": "idle home connected to own local service; no video or UI input during interval"
+  },
+  "startup_latency_measured": false,
+  "opengl_first_frame_failed": true,
+  "deferred_creation_did_not_fix_opengl": true,
+  "verification_used": "supervised foreground exec sessions and computer-use",
+  "pending_clipboard_notice_ui_not_exercised": true
+}

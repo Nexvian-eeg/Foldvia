@@ -1,0 +1,21 @@
+{
+  "capture_us": 69,
+  "decoder": "Microsoft H264 Video Decoder MFT",
+  "encoded_bytes": 83194,
+  "encoded_size": [
+    1280,
+    800
+  ],
+  "encoder": "Intel® Quick Sync Video H.264 Encoder MFT",
+  "first_frame_complete_us": 28069,
+  "gpu_input_copies": 0,
+  "keyframe": true,
+  "scope": "actual unlocked desktop -> hardware H.264 -> GPU decode/BGRA; one initial frame, no CPU readback, network or swapchain",
+  "source_size": [
+    2560,
+    1600
+  ],
+  "backend": "DXGI Desktop Duplication",
+  "verified_on": "2026-11-27",
+  "run_context": "normal local user process; single initial desktop frame; codec initialization excluded"
+}

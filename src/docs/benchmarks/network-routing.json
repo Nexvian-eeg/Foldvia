@@ -1,0 +1,121 @@
+{
+  "date": "2026-11-28",
+  "scope": "Historical WGC/H.264 owned-window checks and separately scoped current authenticated relay synthetic-load and online capacity checks",
+  "ordinary_tests": 122,
+  "ordinary_test_failures": 0,
+  "test_threads": 1,
+  "hardware_cases": [
+    {
+      "route": "Lan",
+      "startup_to_20_presentations_ms": 1001.0116,
+      "input_click_samples": 16,
+      "input_click_p50_us": 14219,
+      "input_click_p95_us": 23365,
+      "file_roundtrip_bytes": 4194450,
+      "file_roundtrip_ms": 3619.3248000000003,
+      "initial_size": [
+        940,
+        590
+      ],
+      "resized_size": [
+        1160,
+        710
+      ],
+      "generations": 5,
+      "presented": 600,
+      "rapid_visibility_cycles": 5,
+      "gpu_readbacks": 0,
+      "concurrent_clipboard_bytes": 131072,
+      "static_seconds": 6
+    },
+    {
+      "route": "Relay",
+      "startup_to_20_presentations_ms": 1000.8347,
+      "input_click_samples": 16,
+      "input_click_p50_us": 13476,
+      "input_click_p95_us": 23744,
+      "file_roundtrip_bytes": 4194450,
+      "file_roundtrip_ms": 5114.665999999999,
+      "initial_size": [
+        940,
+        590
+      ],
+      "resized_size": [
+        1160,
+        710
+      ],
+      "generations": 5,
+      "presented": 608,
+      "rapid_visibility_cycles": 5,
+      "gpu_readbacks": 0,
+      "concurrent_clipboard_bytes": 131072,
+      "static_seconds": 6
+    }
+  ],
+  "relay_hop_authentication_bytes": 16,
+  "maximum_native_relay_payload_bytes": 1226,
+  "public_nat_verified": false,
+  "two_thousand_new_quic_observers_verified": true,
+  "production_deployed": false,
+  "system_security_dialogs_automated": false,
+  "release_workspace_build": "passed",
+  "clippy_all_targets": "passed",
+  "client_ui": {
+    "scope": "Latest native source layout fixture; historical full main-client check preserved separately",
+    "natural_release_start": "layout fixture passed; main client not repeated",
+    "recovery_row_and_disconnect_visual": "passed after scrolling",
+    "system_firewall_permission_pending": false,
+    "interactive_page_checks": "recovery fixture only; no account or clipboard actions",
+    "owned_process_cleanup": "normal Alt+F4; window and process gone",
+    "source": "crates/client/examples/session_layout.rs"
+  },
+  "hardware_cases_source_phase": "Earlier successful node, before final mixed-family and UDP receive revisions",
+  "latest_hardware_rerun": {
+    "result": "passed",
+    "route": "Relay",
+    "full_latest_interactive_acceptance": true,
+    "report": "relay-hardware-current.json",
+    "scope": "owned WGC window, hardware H.264, reliable input, files, synthetic duplex text, resize, pause and normal close; no OS clipboard or public NAT"
+  },
+  "mixed_ipv6_host_ipv4_controller_auto_relay": "passed",
+  "file_only_relay_without_media": "passed",
+  "oversized_udp_peer_and_relay_recovery": "passed",
+  "latest_client_executable_platform_inspection": "passed",
+  "latest_server_executable_status_protocol": 4,
+  "latest_server_loopback_network_ports_valid": true,
+  "latest_server_control_c_exit_observed": true,
+  "new_relay_30_40_80_unlimited_network_matrix_verified": true,
+  "followup_date": "2026-11-29",
+  "ignored_environment_performance_tests": 17,
+  "application_restricted_nat_relay_and_file_download": "passed",
+  "candidate_starvation_identity_failure_and_closed_session_cleanup": "passed",
+  "active_session_lease_expiry_with_continued_device_presence": "passed",
+  "relay_network_report": "relay-network-matrix.json",
+  "current_scope_reconnection_report": "reconnection.json",
+  "latest_ordinary_source_phase": "Time-normalized startup and native control-lifetime subscriptions, 2026-11-29",
+  "latest_relay_matrix_full_runs": 2,
+  "latest_wan_cut_scope": "40 to 16 Mbps, 10 seconds, fixed-budget comparison and adaptive controller",
+  "historical_blocked_hardware_rerun": {
+    "result": "blocked by system permission dialog",
+    "video_to_twenty_presentations": true,
+    "input_injection_refused_before_system_dialog": true,
+    "full_latest_interactive_acceptance": false
+  },
+  "historical_client_ui": {
+    "natural_release_start": "passed",
+    "lan_online_status_displayed": true,
+    "system_firewall_permission_pending": true,
+    "interactive_page_checks": "blocked by system permission prompt",
+    "owned_process_cleanup": "terminated verification process; no active transfers",
+    "source_phase": "Earlier UI check; latest networking validated through actual application actor tests"
+  },
+  "latest_current_hardware_report": "relay-hardware-current.json",
+  "post_workspace_dns_validation": {
+    "core_library_passed": 18,
+    "observer_identity_regression_passed": 1,
+    "counts_overlap": true,
+    "ordinary_test_catalog_count": 122
+  },
+  "native_media_fault_report": "media-recovery.json",
+  "registration_lifetime_report": "registration-recovery.json"
+}

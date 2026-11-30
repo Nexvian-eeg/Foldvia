@@ -1,0 +1,34 @@
+{
+  "accounts_online": 2000,
+  "authenticated_quic_observers": 2000,
+  "completed_long_polls": 9186,
+  "completed_native_observations": 8547,
+  "heartbeat_failures": 0,
+  "hold_seconds": 45.3442759,
+  "native_observation_failures": 0,
+  "native_udp_sockets": 2000,
+  "scope": "real HTTP/Argon2id/SQLite, signed QUIC observers and 2000 production native UDP hubs; server and clients in one local process, test QUIC clients share one endpoint",
+  "setup_seconds": 62.1745168,
+  "status_p95_us": 1025,
+  "historical_http_only": {
+    "accounts_online": 2000,
+    "completed_long_polls": 6000,
+    "heartbeat_failures": 0,
+    "hold_seconds": 45.4039467,
+    "scope": "real HTTP/signatures/Argon2id/SQLite, server and clients in one local process",
+    "setup_seconds": 13.8102497,
+    "status_p95_us": 691
+  },
+  "source_phase": "Completed before candidate dial and active-session cleanup revisions; online observer implementation unchanged",
+  "prior_failed_setup": {
+    "error": "QUIC TimedOut",
+    "cause": "undetermined",
+    "log": "verification/network-capacity.log"
+  },
+  "combined_process_snapshot": {
+    "working_set_bytes": 346456064,
+    "private_bytes": 517079040,
+    "cpu_seconds_cumulative": 83.22,
+    "scope": "Single host process sample during 2000-online hold; includes all clients and server, excludes kernel socket buffers; not peak or isolated server RSS"
+  }
+}
