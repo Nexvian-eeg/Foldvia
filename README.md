@@ -111,6 +111,10 @@ cargo test --workspace --release --locked -- --test-threads=1
 
 公网双机/运营商 NAT/对称 NAT、Linux 客户端实机、AV1 特定硬件端到端、物理多屏热插拔、长时间稳定性与服务端出口计费尚未验收。本仓库不包含生产部署脚本或生产数据；官方部署说明只描述接入方式，不包含服务器凭据或具体拓扑。
 
+## 第三方组件
+
+第三方 Rust crate 的版本、许可证表达式与源码地址见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。完整许可文本随对应 crate 源码分发；发布包同时附带该声明。
+
 ## 许可
 
 本项目尚未声明开源许可证。在明确授权前，保留所有权利。

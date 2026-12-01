@@ -91,6 +91,8 @@ jobs:
           New-Item -ItemType Directory -Force $client, $server | Out-Null
           Copy-Item 'target/release/foldvia-client.exe' (Join-Path $client 'foldvia-client.exe')
           Copy-Item 'target/release/foldvia-server.exe' (Join-Path $server 'foldvia-server.exe')
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'THIRD_PARTY_NOTICES.md') $client
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'THIRD_PARTY_NOTICES.md') $server
           $clientReadme = @(
             "Foldvia 折距 $version — Windows 客户端",
             "1. 解压后运行 foldvia-client.exe。",
@@ -141,6 +143,7 @@ jobs:
           )
           mkdir -p artifacts/Foldvia-server-linux-x64
           cp target/release/foldvia-server artifacts/Foldvia-server-linux-x64/
+          cp ../THIRD_PARTY_NOTICES.md artifacts/Foldvia-server-linux-x64/
           cat > artifacts/Foldvia-server-linux-x64/README.txt <<EOF
           Foldvia 折距 $version — Linux x64 服务端
           设置 FOLDVIA_DATA（目录权限 0700）后运行 ./foldvia-server。

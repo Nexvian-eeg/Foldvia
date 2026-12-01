@@ -313,10 +313,16 @@ impl ReleaseInfo {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Checked {
     release: ReleaseInfo,
     asset: Option<AssetInfo>,
+    route: UpdateSource,
+}
+
+#[derive(Debug)]
+struct CheckFailure {
+    error: UpdateError,
     route: UpdateSource,
 }
 
@@ -465,13 +471,26 @@ async fn check(
     endpoints: &Endpoints,
     source: UpdateSource,
     current: &semver::Version,
-) -> Result<Outcome, UpdateError> {
-    let mut last = UpdateError::Unavailable;
+) -> Result<Outcome, CheckFailure> {
+    let mut last = CheckFailure {
+        error: UpdateError::Unavailable,
+        route: routes(source)[0],
+    };
     for route in routes(source) {
         match fetch_release(client, endpoints, *route, current).await {
             Ok(outcome) => return Ok(outcome),
-            Err(error) if error.retryable() => last = error,
-            Err(error) => return Err(error),
+            Err(error) if error.retryable() => {
+                last = CheckFailure {
+                    error,
+                    route: *route,
+                };
+            }
+            Err(error) => {
+                return Err(CheckFailure {
+                    error,
+                    route: *route,
+                });
+            }
         }
     }
     Err(last)
@@ -676,8 +695,14 @@ enum Request {
 
 enum Event {
     Checked(Box<Checked>),
-    UpToDate { route: UpdateSource },
-    CheckFailed { manual: bool, error: UpdateError },
+    UpToDate {
+        route: UpdateSource,
+    },
+    CheckFailed {
+        manual: bool,
+        error: UpdateError,
+        route: UpdateSource,
+    },
     Downloaded(Result<(PathBuf, UpdateSource), UpdateError>),
 }
 
@@ -943,7 +968,11 @@ impl Service {
             match check(&client, &endpoints, source, &current).await {
                 Ok(Outcome::UpToDate { route }) => Event::UpToDate { route },
                 Ok(Outcome::Available(checked)) => Event::Checked(checked),
-                Err(error) => Event::CheckFailed { manual, error },
+                Err(failure) => Event::CheckFailed {
+                    manual,
+                    error: failure.error,
+                    route: failure.route,
+                },
             }
         });
         self.task = Some(task);
@@ -978,7 +1007,12 @@ impl Service {
                 self.release = None;
                 self.asset = None;
             }
-            Event::CheckFailed { manual, error } => {
+            Event::CheckFailed {
+                manual,
+                error,
+                route,
+            } => {
+                self.view.route = Some(route);
                 if manual || error == UpdateError::NoRelease {
                     self.view.phase = if error == UpdateError::NoRelease {
                         Phase::NoRelease
@@ -1328,31 +1362,29 @@ mod tests {
         let missing = fixture(Arc::new(|_| Response::status(404))).await;
         let client = http_client(false).unwrap();
         for source in [UpdateSource::GitHub, UpdateSource::Auto] {
-            assert_eq!(
-                check(
-                    &client,
-                    &missing.endpoints,
-                    source,
-                    &semver::Version::new(0, 1, 0)
-                )
-                .await
-                .unwrap_err(),
-                UpdateError::NoRelease
-            );
+            let failure = check(
+                &client,
+                &missing.endpoints,
+                source,
+                &semver::Version::new(0, 1, 0),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(failure.error, UpdateError::NoRelease);
+            assert_eq!(failure.route, UpdateSource::GitHub);
         }
 
         let invalid = fixture(Arc::new(|_| Response::json("not json"))).await;
-        assert_eq!(
-            check(
-                &client,
-                &invalid.endpoints,
-                UpdateSource::GitHub,
-                &semver::Version::new(0, 1, 0)
-            )
-            .await
-            .unwrap_err(),
-            UpdateError::InvalidResponse
-        );
+        let failure = check(
+            &client,
+            &invalid.endpoints,
+            UpdateSource::GitHub,
+            &semver::Version::new(0, 1, 0),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.error, UpdateError::InvalidResponse);
+        assert_eq!(failure.route, UpdateSource::GitHub);
     }
 
     #[tokio::test]
@@ -1362,17 +1394,16 @@ mod tests {
         }))
         .await;
         let client = http_client(false).unwrap();
-        assert_eq!(
-            check(
-                &client,
-                &fixture.endpoints,
-                UpdateSource::GitHub,
-                &semver::Version::new(0, 1, 0)
-            )
-            .await
-            .unwrap_err(),
-            UpdateError::Network
-        );
+        let failure = check(
+            &client,
+            &fixture.endpoints,
+            UpdateSource::GitHub,
+            &semver::Version::new(0, 1, 0),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(failure.error, UpdateError::Network);
+        assert_eq!(failure.route, UpdateSource::GitHub);
     }
 
     #[tokio::test]

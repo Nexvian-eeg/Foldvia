@@ -139,6 +139,8 @@ cargo run -p foldvia-platform --example codec_probe --release --offline
 - Release Workspace **162 通过、0 失败、24 默认忽略**（含 11 项更新模块测试）；全目标 Clippy（`-D warnings`）和格式通过。桌面控制恢复测试需要交互式桌面与可用 H.264 解码器，默认忽略且未在无头环境宣称通过。日志 `verification/foldvia-final-tests.log`、`foldvia-final-clippy.log`、`foldvia-final-format.log`。
 - relay-only、后台升级和四会话 QoS 矩阵为同一基线的上一轮结果，本轮未重跑，不作为软件更新/品牌改动的结论；日志保留原范围。
 - 完整 Release 构建通过，`foldvia-client.exe --version` 与 `foldvia-server.exe --version` 输出 `Foldvia 折距 0.1.0（线协议 5）`；客户端实际启动，窗口标题、任务栏/可执行文件图标、文件属性与关于页统一为 Foldvia 0.1.0，退出无 stderr。日志 `verification/foldvia-final-release.log`。
+- 真实窗口使用流程检查：设置第 4 个标签「关于与诊断」可打开；选择 GH-Proxy 与关闭启动自动检查分别持久化为 `update_source: gh-proxy`、`check_updates_on_start: false`；GH-Proxy 手动检查真实返回「暂无正式发布版本。」。当前仓库无正式 Release，未验证下载与安装。详见[持续开发状态](development-status.md)的 2026-12-01 节点。
+- 第三方组件声明由 `src/tools/third_party_notices.py` 从 `Cargo.lock` 生成 [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)，随 Windows/Linux 发布包附带；`cargo machete` 未发现未使用依赖。
 - 本轮未重跑 2000 在线、WGC/H.264 硬件、Linux 实机、公网双机与长稳；旧报告保留原范围，不能当作本轮重验。
 
 ## 交接规则
