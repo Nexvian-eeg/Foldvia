@@ -73,6 +73,9 @@ pub struct Settings {
     /// Background check after startup; never blocks the UI or a live session.
     #[serde(default = "default_true")]
     pub check_updates_on_start: bool,
+    /// Reduce non-essential UI motion; visual transitions become immediate.
+    #[serde(default)]
+    pub reduce_motion: bool,
 }
 fn default_true() -> bool {
     true
@@ -103,6 +106,7 @@ impl Default for Settings {
             capture_display: None,
             update_source: crate::update::UpdateSource::Auto,
             check_updates_on_start: true,
+            reduce_motion: false,
         }
     }
 }

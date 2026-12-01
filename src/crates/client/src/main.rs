@@ -332,6 +332,7 @@ fn sync_settings(ui: &MainWindow, s: &Snapshot, displays: &mut Vec<DisplayChoice
     ui.set_auto_confirm(s.settings.bound_without_confirmation);
     ui.set_request_clipboard(s.settings.request_clipboard);
     ui.set_request_audio(s.settings.request_audio);
+    ui.set_reduce_motion(s.settings.reduce_motion);
     ui.set_use_official(s.settings.selected == ServerEndpoint::official());
     if s.settings.selected != ServerEndpoint::official() {
         ui.set_server_input(s.settings.selected.as_str().into());
@@ -1292,6 +1293,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "auto-confirm" => next.bound_without_confirmation = value,
                 "clipboard" => next.request_clipboard = value,
                 "audio" => next.request_audio = value,
+                "reduce-motion" => next.reduce_motion = value,
                 _ => return,
             }
             save_tracked(&w, &c, &pending, next);

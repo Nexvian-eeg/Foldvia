@@ -11,6 +11,7 @@ fn old_preferences_have_safe_defaults_and_custom_preferences_roundtrip() {
         foldvia_core::update::UpdateSource::Auto
     );
     assert!(settings.check_updates_on_start);
+    assert!(!settings.reduce_motion);
     let unknown = r#"{"lan_only":false,"selected":"https://remote.networkcore.top","saved_servers":[],"block_incoming":false,"bound_without_confirmation":true,"update_source":"future-provider"}"#;
     let unknown_settings: Settings = serde_json::from_str(unknown).unwrap();
     assert_eq!(

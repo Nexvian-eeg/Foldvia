@@ -60,44 +60,90 @@ global Icons {
     in property <string> check: "M5 12.5 L9.5 17 L19 7";
 }
 
+/// 全局设计令牌：颜色、字号、间距、圆角、控件尺寸与动效时长集中于此。
+/// 所有尺寸均为逻辑像素，由 Slint 按系统 DPI 统一缩放；不要按物理像素写死。
 global Theme {
-    in property <color> bg: #f4f6fa;
+    // 表面与背景
+    in property <color> bg: #f3f5f9;
     in property <color> sidebar: #ffffff;
     in property <color> card: #ffffff;
-    in property <color> border: #e0e6ef;
-    in property <color> border-strong: #cfd9e6;
+    in property <color> card-soft: #f8fafd;
+    in property <color> field: #ffffff;
+    in property <color> field-disabled: #f4f6fa;
+    in property <color> hover: #f4f7fc;
+    in property <color> pressed: #edf2fa;
+    in property <color> stripe: #fafbfd;
+    in property <color> border: #e3e8f0;
+    in property <color> border-strong: #d3dce9;
+    in property <color> divider: #edf1f7;
+    in property <color> overlay: #0b122066;
+
+    // 文本
     in property <color> text: #17243a;
     in property <color> text-secondary: #4c5c72;
     in property <color> muted: #6b7a8e;
-    in property <color> placeholder: #7c8a9d;
+    in property <color> placeholder: #7f8da0;
+    in property <color> on-accent: #ffffff;
+    in property <color> disabled-ink: #99a5b7;
+    in property <color> code: #234a7e;
+
+    // 强调与语义
     in property <color> accent: #2563eb;
     in property <color> accent-hover: #1d4ed8;
+    in property <color> accent-pressed: #1a43b8;
     in property <color> accent-soft: #eaf1fe;
     in property <color> accent-border: #c3d8fb;
+    in property <color> focus: #8cb0f7;
     in property <color> danger: #dc2626;
+    in property <color> danger-hover: #b91c1c;
     in property <color> danger-soft: #fdeeee;
+    in property <color> danger-border: #f2d3d3;
     in property <color> success: #15803d;
     in property <color> success-soft: #e9f7ef;
     in property <color> warning: #b45309;
     in property <color> warning-soft: #fdf3e2;
-    in property <color> overlay: #0b122080;
-    // 所有尺寸均为逻辑像素，由 Slint 按系统 DPI 统一缩放；不要按物理像素写死。
+    in property <color> warning-border: #f2ddba;
+
+    // 字体层级
+    in property <length> font-overline: 12px;
     in property <length> font-caption: 13px;
     in property <length> font-small: 13.5px;
     in property <length> font-control: 14.5px;
     in property <length> font-body: 15px;
+    in property <length> font-section: 16.5px;
     in property <length> font-title: 18px;
-    in property <length> font-page: 26px;
+    in property <length> font-dialog: 20px;
+    in property <length> font-page: 24px;
+    in property <length> font-brand: 20px;
+    in property <length> font-code: 21px;
+
+    // 间距
     in property <length> space-1: 4px;
     in property <length> space-2: 8px;
     in property <length> space-3: 12px;
     in property <length> space-4: 16px;
     in property <length> space-5: 20px;
+    in property <length> space-6: 24px;
+
+    // 圆角
     in property <length> radius-sm: 6px;
     in property <length> radius-md: 8px;
     in property <length> radius-lg: 12px;
-    in property <length> control-height: 36px;
-    in property <length> input-height: 40px;
+    in property <length> radius-xl: 16px;
+
+    // 控件与页面
+    in property <length> control-height: 34px;
+    in property <length> input-height: 38px;
+    in property <length> header-height: 46px;
+    in property <length> nav-height: 40px;
+    in property <length> page-padding: Theme.space-6;
+
+    // 动效：仅用于颜色、透明度与短距离位移，避免软件渲染下的高开销动画。
+    // reduce-motion 由设置页控制，关闭时所有过渡立即完成。
+    in-out property <bool> reduce-motion: false;
+    in property <duration> motion-fast: 110ms;
+    in property <duration> motion-base: 160ms;
+    in property <easing> ease-standard: ease-out;
 }
 
 component Glyph inherits Path {
@@ -146,17 +192,20 @@ component IconButton inherits Rectangle {
     callback clicked;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    width: 30px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
     border-radius: Theme.radius-md;
-    background: !root.enabled ? transparent : touch.has-hover ? #eef3fb : transparent;
+    background: !root.enabled
+        ? transparent
+        : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     Glyph {
         commands: root.icon;
         width: 16px;
         height: 16px;
         x: (parent.width - 16px) / 2;
         y: (parent.height - 16px) / 2;
-        tint: root.enabled ? root.tint : #aab5c5;
+        tint: root.enabled ? root.tint : Theme.disabled-ink;
         weight: 1.8px;
     }
     touch := TouchArea {
@@ -183,18 +232,22 @@ component AppButton inherits Rectangle {
     min-height: root.link ? 28px : Theme.control-height;
     border-radius: Theme.radius-md;
     border-width: root.primary || root.ghost || root.link ? 0px : 1px;
-    border-color: root.danger ? #f0c9c9 : Theme.border-strong;
+    border-color: root.danger ? Theme.danger-border : Theme.border-strong;
     background: !root.enabled
-        ? (root.primary ? #c9d4e4 : transparent)
+        ? Theme.field-disabled
         : root.link
-            ? (touch.has-hover ? #eef4ff : transparent)
+            ? (touch.pressed ? Theme.pressed : touch.has-hover ? Theme.accent-soft : transparent)
             : root.primary
-                ? (root.danger ? (touch.has-hover ? #b91c1c : Theme.danger) : (touch.has-hover ? Theme.accent-hover : Theme.accent))
+                ? (root.danger
+                    ? (touch.has-hover ? Theme.danger-hover : Theme.danger)
+                    : (touch.pressed ? Theme.accent-pressed : touch.has-hover ? Theme.accent-hover : Theme.accent))
                 : root.danger
-                    ? (touch.has-hover ? #fdeeee : transparent)
+                    ? (touch.pressed ? Theme.pressed : touch.has-hover ? Theme.danger-soft : transparent)
                     : root.ghost
-                        ? (touch.has-hover ? #f1f5fa : transparent)
-                        : (touch.has-hover ? #f6f9fd : Theme.card);
+                        ? (touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent)
+                        : (touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.card);
+    animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
+    animate border-color { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     Glyph {
         commands: root.icon;
         x: 13px;
@@ -202,7 +255,7 @@ component AppButton inherits Rectangle {
         width: 15px;
         height: 15px;
         visible: root.icon != "";
-        tint: !root.enabled ? #96a2b4 : root.primary ? #ffffff : root.danger ? Theme.danger : Theme.text-secondary;
+        tint: !root.enabled ? Theme.disabled-ink : root.primary ? Theme.on-accent : root.danger ? Theme.danger : Theme.text-secondary;
         weight: 1.9px;
     }
     label := Text {
@@ -213,10 +266,11 @@ component AppButton inherits Rectangle {
         text: root.text;
         font-size: Theme.font-control;
         font-weight: root.primary ? 600 : 500;
-        color: !root.enabled ? #96a2b4 : root.primary ? #ffffff : root.danger ? Theme.danger : root.link ? (touch.has-hover ? Theme.accent-hover : Theme.accent) : Theme.text-secondary;
+        color: !root.enabled ? Theme.disabled-ink : root.primary ? Theme.on-accent : root.danger ? Theme.danger : root.link ? (touch.has-hover ? Theme.accent-hover : Theme.accent) : Theme.text-secondary;
         vertical-alignment: center;
         horizontal-alignment: center;
         overflow: elide;
+        animate color { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -232,17 +286,19 @@ component Chip inherits Rectangle {
     callback clicked;
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    height: 32px;
+    height: 30px;
     min-width: Math.min(label.preferred-width, 218px) + 24px;
     max-width: 248px;
     border-radius: Theme.radius-md;
     border-width: 1px;
-    border-color: root.selected ? Theme.accent-border : #e0e7f0;
+    border-color: root.selected ? Theme.accent-border : touch.has-hover ? Theme.border-strong : Theme.border;
     background: !root.enabled
-        ? #f4f6fa
+        ? Theme.field-disabled
         : root.selected
             ? Theme.accent-soft
-            : touch.has-hover ? #f4f7fb : Theme.card;
+            : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.card;
+    animate background { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
+    animate border-color { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     label := Text {
         x: 12px;
         y: 0px;
@@ -251,10 +307,11 @@ component Chip inherits Rectangle {
         text: root.text;
         font-size: Theme.font-small;
         font-weight: root.selected ? 600 : 500;
-        color: !root.enabled ? #9aa6b8 : root.selected ? Theme.accent-hover : Theme.text-secondary;
+        color: !root.enabled ? Theme.disabled-ink : root.selected ? Theme.accent-hover : Theme.text-secondary;
         horizontal-alignment: center;
         vertical-alignment: center;
         overflow: elide;
+        animate color { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     }
     touch := TouchArea {
         enabled: root.enabled;
@@ -279,7 +336,7 @@ component Badge inherits Rectangle {
         width: parent.width - 16px;
         height: parent.height;
         text: root.text;
-        font-size: 12px;
+        font-size: Theme.font-overline;
         font-weight: 500;
         color: root.ink;
         horizontal-alignment: center;
@@ -295,11 +352,12 @@ component StatusDot inherits Rectangle {
     height: 7px;
     border-radius: 4px;
     background: root.tone;
+    animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
 }
 
 component Divider inherits Rectangle {
     height: 1px;
-    background: #edf1f7;
+    background: Theme.divider;
 }
 
 component TextField inherits Rectangle {
@@ -316,8 +374,10 @@ component TextField inherits Rectangle {
     horizontal-stretch: 1;
     border-radius: Theme.radius-md;
     border-width: 1px;
-    border-color: !root.enabled ? #e6ebf3 : input.has-focus ? #8cb0f7 : #dbe3ee;
-    background: root.enabled ? #ffffff : #f5f7fa;
+    border-color: !root.enabled ? Theme.border : input.has-focus ? Theme.focus : Theme.border-strong;
+    background: root.enabled ? Theme.field : Theme.field-disabled;
+    animate border-color { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
+    animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     input := TextInput {
         x: 12px;
         y: 0px;
@@ -325,7 +385,7 @@ component TextField inherits Rectangle {
         height: parent.height;
         text <=> root.text;
         enabled: root.enabled;
-        color: root.enabled ? #22304a : #96a2b5;
+        color: root.enabled ? Theme.text : Theme.disabled-ink;
         font-size: Theme.font-body;
         vertical-alignment: center;
         input-type: root.password && !root.reveal ? InputType.password : InputType.text;
@@ -334,17 +394,18 @@ component TextField inherits Rectangle {
     }
     if root.password: Rectangle {
         x: parent.width - 40px;
-        y: (parent.height - 30px) / 2;
-        width: 30px;
-        height: 30px;
+        y: (parent.height - 28px) / 2;
+        width: 28px;
+        height: 28px;
         border-radius: Theme.radius-sm;
-        background: reveal-touch.has-hover ? #eef3fb : transparent;
+        background: reveal-touch.has-hover ? Theme.hover : transparent;
+        animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
         Glyph {
             commands: root.reveal ? Icons.eye-off : Icons.eye;
             width: 16px;
             height: 16px;
-            x: 7px;
-            y: 7px;
+            x: 6px;
+            y: 6px;
             tint: Theme.muted;
             weight: 1.7px;
         }
@@ -377,7 +438,8 @@ component ToggleSwitch inherits Rectangle {
     width: 44px;
     height: 24px;
     border-radius: 12px;
-    background: !root.enabled ? #e3e8f0 : root.checked ? Theme.accent : #cbd5e1;
+    background: !root.enabled ? Theme.field-disabled : root.checked ? Theme.accent : #cbd5e1;
+    animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
     Rectangle {
         width: 18px;
         height: 18px;
@@ -385,7 +447,7 @@ component ToggleSwitch inherits Rectangle {
         x: root.checked ? parent.width - 21px : 3px;
         border-radius: 9px;
         background: #ffffff;
-        animate x { duration: 120ms; easing: ease-out; }
+        animate x { duration: Theme.reduce-motion ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
     }
     TouchArea {
         enabled: root.enabled;
@@ -397,17 +459,37 @@ component ToggleSwitch inherits Rectangle {
 component ProgressBar inherits Rectangle {
     in property <float> ratio: 0;
     in property <bool> indeterminate: false;
-    height: 4px;
-    border-radius: 2px;
+    property <float> phase: 0;
+    height: 6px;
+    border-radius: 3px;
     background: #e7ecf4;
+    // 仅不确定进度时按 30fps 推进滑块；确定进度或空闲时不启动定时器，避免持续重绘。
+    Timer {
+        interval: 33ms;
+        running: root.indeterminate && !Theme.reduce-motion;
+        triggered => {
+            root.phase = root.phase + 0.03;
+            if root.phase > 1.0 {
+                root.phase = 0.0;
+            }
+        }
+    }
     Rectangle {
+        visible: root.indeterminate;
+        width: parent.width * 0.3;
+        height: parent.height;
+        x: (parent.width + self.width) * (Theme.reduce-motion ? 0.32 : root.phase) - self.width;
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+    Rectangle {
+        visible: !root.indeterminate;
         x: 0px;
         y: 0px;
-        width: parent.width * (root.indeterminate ? 0.35 : Math.max(0, Math.min(1, root.ratio)));
+        width: parent.width * Math.max(0, Math.min(1, root.ratio));
         height: parent.height;
-        border-radius: 2px;
+        border-radius: 3px;
         background: Theme.accent;
-        opacity: root.indeterminate ? 0.55 : 1;
     }
 }
 
@@ -417,11 +499,14 @@ component SettingRow inherits Rectangle {
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
     callback toggled;
-    min-height: 58px;
+    min-height: 56px;
+    border-radius: Theme.radius-md;
+    background: root.enabled && touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     HorizontalLayout {
         padding-top: 10px;
         padding-bottom: 10px;
-        spacing: 16px;
+        spacing: Theme.space-4;
         VerticalLayout {
             horizontal-stretch: 1;
             vertical-stretch: 1;
@@ -465,30 +550,43 @@ component NavItem inherits Rectangle {
     in property <string> icon;
     in property <bool> selected;
     callback clicked;
-    height: 42px;
+    height: Theme.nav-height;
     horizontal-stretch: 1;
     border-radius: Theme.radius-md;
-    background: root.selected ? Theme.accent-soft : touch.has-hover ? #f4f7fb : transparent;
+    background: root.selected ? Theme.accent-soft : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
+    Rectangle {
+        x: 0px;
+        y: (parent.height - 18px) / 2;
+        width: 3px;
+        height: 18px;
+        border-radius: 2px;
+        background: Theme.accent;
+        opacity: root.selected ? 1 : 0;
+        animate opacity { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
+    }
     Glyph {
         commands: root.icon;
-        x: 12px;
-        y: 12px;
+        x: 13px;
+        y: 11px;
         width: 18px;
         height: 18px;
         tint: root.selected ? Theme.accent-hover : #64748b;
         weight: 1.7px;
+        animate tint { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     }
     Text {
-        x: 38px;
+        x: 40px;
         y: 0px;
-        width: parent.width - 48px;
+        width: parent.width - 52px;
         height: parent.height;
         text: root.label;
         font-size: Theme.font-body;
-        font-weight: root.selected ? 600 : 400;
-        color: root.selected ? Theme.accent-hover : #44536b;
+        font-weight: root.selected ? 600 : 500;
+        color: root.selected ? Theme.accent-hover : Theme.text-secondary;
         vertical-alignment: center;
         overflow: elide;
+        animate color { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -502,14 +600,15 @@ component TabItem inherits Rectangle {
     callback clicked;
     height: 36px;
     horizontal-stretch: 0;
-    min-width: tab-label.preferred-width + 26px;
+    min-width: tab-label.preferred-width + 30px;
     border-radius: Theme.radius-md;
-    background: root.selected ? Theme.accent-soft : touch.has-hover ? #f4f7fb : transparent;
+    background: root.selected ? transparent : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     tab-label := Text {
-        x: 13px;
+        x: 15px;
         y: 0px;
-        width: parent.width - 26px;
-        height: parent.height;
+        width: parent.width - 30px;
+        height: parent.height - 2px;
         text: root.label;
         font-size: Theme.font-control;
         font-weight: root.selected ? 600 : 500;
@@ -517,6 +616,18 @@ component TabItem inherits Rectangle {
         vertical-alignment: center;
         horizontal-alignment: center;
         overflow: elide;
+        animate color { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
+    }
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 3px;
+        width: root.selected ? tab-label.preferred-width : tab-label.preferred-width * 0.45;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.accent;
+        opacity: root.selected ? 1 : 0;
+        animate width { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
+        animate opacity { duration: Theme.reduce-motion || !root.selected ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -532,6 +643,16 @@ component Card inherits Rectangle {
     @children
 }
 
+/// 卡片与分组的统一标题，避免各页面自行维护字号与颜色。
+component SectionTitle inherits Text {
+    height: 24px;
+    font-size: Theme.font-section;
+    font-weight: 600;
+    color: Theme.text;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
 /// 设备区域的统一空状态/登录提示，设备页与文件传输页共用。
 component HintCard inherits Card {
     in property <string> icon: Icons.user;
@@ -540,19 +661,19 @@ component HintCard inherits Card {
     in property <string> action: "登录账号";
     callback action-clicked;
     horizontal-stretch: 1;
-    height: root.action == "" ? 194px : 232px;
+    min-height: 196px;
     VerticalLayout {
-        padding: 28px;
-        spacing: 10px;
+        padding: 30px;
+        spacing: Theme.space-3;
         alignment: center;
         HorizontalLayout {
-            height: 46px;
+            height: 48px;
             alignment: center;
-            IconBadge { size: 46px; icon: root.icon; }
+            IconBadge { size: 48px; icon: root.icon; }
         }
         Text {
             text: root.title;
-            font-size: 17px;
+            font-size: Theme.font-title;
             font-weight: 600;
             color: Theme.text;
             horizontal-alignment: center;
@@ -560,11 +681,11 @@ component HintCard inherits Card {
         }
         Text {
             text: root.description;
-            font-size: 13px;
+            font-size: Theme.font-small;
             color: Theme.muted;
             wrap: word-wrap;
             horizontal-alignment: center;
-            height: 34px;
+            max-width: 420px;
         }
         if root.action != "": HorizontalLayout {
             height: 38px;
@@ -583,14 +704,14 @@ component HintCard inherits Card {
 /// 登录/注册/重置表单的校验错误提示。
 component FormError inherits Rectangle {
     in property <string> message;
-    height: 44px;
-    border-radius: 10px;
+    min-height: 42px;
+    border-radius: Theme.radius-md;
     border-width: 1px;
-    border-color: #f2d3d3;
+    border-color: Theme.danger-border;
     background: Theme.danger-soft;
     Glyph {
         x: 12px;
-        y: 14px;
+        y: 13px;
         width: 16px;
         height: 16px;
         commands: Icons.info;
@@ -603,7 +724,7 @@ component FormError inherits Rectangle {
         width: parent.width - 48px;
         height: parent.height;
         text: root.message;
-        font-size: 12.5px;
+        font-size: Theme.font-caption;
         color: Theme.danger;
         vertical-alignment: center;
         wrap: word-wrap;
@@ -620,7 +741,7 @@ export component MainWindow inherits Window {
     min-height: 480px;
     background: Theme.bg;
     default-font-family: "Microsoft YaHei UI";
-    default-font-size: 15px;
+    default-font-size: Theme.font-body;
 
     in-out property <int> page: 0;
     in-out property <int> settings-tab: 0;
@@ -632,6 +753,7 @@ export component MainWindow inherits Window {
     in-out property <bool> auto-confirm: true;
     in-out property <bool> request-clipboard: false;
     in-out property <bool> request-audio: false;
+    in-out property <bool> reduce-motion: false;
     in-out property <string> upload-limit-text: "0";
     in property <bool> has-clipboard-notice;
     in property <string> clipboard-banner-session;
@@ -757,6 +879,57 @@ export component MainWindow inherits Window {
     callback open-project-page();
     callback open-releases-page();
 
+    // ---- 视觉动效状态：只驱动过渡表现，不参与任何业务判断 ----
+    property <bool> page-visible: true;
+    property <bool> page-fade-armed: false;
+    property <bool> tab-visible: true;
+    property <bool> tab-fade-armed: false;
+    property <float> toast-fade: 0;
+    property <float> account-fade: 0;
+    property <float> device-fade: 0;
+    property <float> delete-fade: 0;
+
+    animate toast-fade { duration: Theme.reduce-motion ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
+    animate account-fade { duration: Theme.reduce-motion ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
+    animate device-fade { duration: Theme.reduce-motion ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
+    animate delete-fade { duration: Theme.reduce-motion ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
+
+    // 页面切换：先瞬时隐藏旧内容，再在下一帧淡入新页面，避免反向淡出或闪烁。
+    Timer {
+        interval: 1ms;
+        running: root.page-fade-armed;
+        triggered => {
+            root.page-visible = true;
+            root.page-fade-armed = false;
+        }
+    }
+    // 二级 Tab 切换：旧内容瞬时隐藏，新内容快速淡入，避免指示器已切换而内容仍停顿。
+    Timer {
+        interval: 1ms;
+        running: root.tab-fade-armed;
+        triggered => {
+            root.tab-visible = true;
+            root.tab-fade-armed = false;
+        }
+    }
+
+    changed page => {
+        root.page-visible = false;
+        root.page-fade-armed = true;
+    }
+    changed settings-tab => {
+        root.tab-visible = false;
+        root.tab-fade-armed = true;
+    }
+    changed message-text => {
+        root.toast-fade = root.message-text == "" ? 0.0 : 1.0;
+    }
+    changed account-open => { root.account-fade = root.account-open ? 1.0 : 0.0; }
+    changed device-open => { root.device-fade = root.device-open ? 1.0 : 0.0; }
+    changed delete-open => { root.delete-fade = root.delete-open ? 1.0 : 0.0; }
+    init => { Theme.reduce-motion = root.reduce-motion; }
+    changed reduce-motion => { Theme.reduce-motion = root.reduce-motion; }
+
     changed busy => {
         if !root.busy {
             root.connect-pending = false;
@@ -866,19 +1039,19 @@ export component MainWindow inherits Window {
                 y: 0px;
                 width: 1px;
                 height: parent.height;
-                background: #e7edf5;
+                background: Theme.border;
             }
             VerticalLayout {
                 width: parent.width;
                 height: parent.height;
-                padding-left: 14px;
-                padding-right: 14px;
+                padding-left: Theme.space-4;
+                padding-right: Theme.space-4;
                 padding-top: 18px;
                 padding-bottom: 14px;
-                spacing: 12px;
+                spacing: 10px;
 
                 HorizontalLayout {
-                    height: 40px;
+                    height: 44px;
                     horizontal-stretch: 1;
                     spacing: 10px;
                     alignment: start;
@@ -894,28 +1067,29 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         text: "Foldvia";
-                        font-size: 20px;
+                        font-size: Theme.font-brand;
                         font-weight: 700;
-                        color: #14213a;
+                        color: Theme.text;
                         vertical-alignment: center;
                         letter-spacing: 0.2px;
                     }
                 }
 
                 Rectangle {
-                    height: 62px;
+                    height: 64px;
                     horizontal-stretch: 1;
-                    border-radius: 10px;
-                    background: #fbfcfe;
+                    border-radius: Theme.radius-md;
+                    background: account-touch.has-hover && !root.runtime-lan-only ? Theme.hover : Theme.card-soft;
                     border-width: 1px;
-                    border-color: #e6edf5;
+                    border-color: Theme.border;
+                    animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
                     Rectangle {
                         x: 10px;
-                        y: 15px;
+                        y: 16px;
                         width: 32px;
                         height: 32px;
                         border-radius: 16px;
-                        background: root.account-name == "" ? #f2f5fa : Theme.accent-soft;
+                        background: root.account-name == "" ? Theme.field-disabled : Theme.accent-soft;
                         Glyph {
                             commands: Icons.user;
                             x: 8px;
@@ -928,11 +1102,11 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         x: 52px;
-                        y: 11px;
+                        y: 12px;
                         width: parent.width - 76px;
                         height: 20px;
                         text: root.account-name == "" ? "未登录" : root.account-name;
-                        font-size: 15px;
+                        font-size: Theme.font-body;
                         font-weight: 600;
                         color: Theme.text;
                         vertical-alignment: center;
@@ -940,11 +1114,11 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         x: 52px;
-                        y: 31px;
+                        y: 32px;
                         width: parent.width - 76px;
                         height: 18px;
                         text: root.runtime-lan-only ? "局域网独立模式" : root.account-name == "" ? "登录后管理设备" : "账号与恢复码";
-                        font-size: 13px;
+                        font-size: Theme.font-caption;
                         color: Theme.muted;
                         vertical-alignment: center;
                         overflow: elide;
@@ -952,43 +1126,47 @@ export component MainWindow inherits Window {
                     Glyph {
                         commands: Icons.chevron-right;
                         x: parent.width - 24px;
-                        y: 24px;
+                        y: 25px;
                         width: 13px;
                         height: 13px;
-                        tint: #9aa7ba;
+                        tint: Theme.placeholder;
                         weight: 1.8px;
                         visible: !root.runtime-lan-only;
                     }
-                    TouchArea {
+                    account-touch := TouchArea {
                         enabled: !root.runtime-lan-only;
                         mouse-cursor: pointer;
                         clicked => { root.open-account(); }
                     }
                 }
 
-                NavItem {
-                    label: "远程控制";
-                    icon: Icons.home;
-                    selected: root.page == 0;
-                    clicked => { root.page = 0; }
-                }
-                NavItem {
-                    label: "设备列表";
-                    icon: Icons.monitor;
-                    selected: root.page == 1;
-                    clicked => { root.page = 1; if root.account-name != "" { root.refresh-devices(); } }
-                }
-                NavItem {
-                    label: "文件传输";
-                    icon: Icons.file;
-                    selected: root.page == 2;
-                    clicked => { root.page = 2; if root.account-name != "" && !root.runtime-lan-only { root.refresh-devices(); } }
-                }
-                NavItem {
-                    label: "设置";
-                    icon: Icons.gear;
-                    selected: root.page == 3;
-                    clicked => { root.page = 3; }
+                VerticalLayout {
+                    spacing: Theme.space-1;
+                    horizontal-stretch: 1;
+                    NavItem {
+                        label: "远程控制";
+                        icon: Icons.home;
+                        selected: root.page == 0;
+                        clicked => { root.page = 0; }
+                    }
+                    NavItem {
+                        label: "设备列表";
+                        icon: Icons.monitor;
+                        selected: root.page == 1;
+                        clicked => { root.page = 1; if root.account-name != "" { root.refresh-devices(); } }
+                    }
+                    NavItem {
+                        label: "文件传输";
+                        icon: Icons.file;
+                        selected: root.page == 2;
+                        clicked => { root.page = 2; if root.account-name != "" && !root.runtime-lan-only { root.refresh-devices(); } }
+                    }
+                    NavItem {
+                        label: "设置";
+                        icon: Icons.gear;
+                        selected: root.page == 3;
+                        clicked => { root.page = 3; }
+                    }
                 }
 
                 Rectangle { vertical-stretch: 1; background: transparent; }
@@ -996,7 +1174,9 @@ export component MainWindow inherits Window {
                 Rectangle {
                     height: 64px;
                     border-radius: Theme.radius-md;
-                    background: #f5f8fc;
+                    background: Theme.card-soft;
+                    border-width: 1px;
+                    border-color: Theme.border;
                     Rectangle {
                         x: 12px;
                         y: 17px;
@@ -1004,6 +1184,7 @@ export component MainWindow inherits Window {
                         height: 7px;
                         border-radius: 4px;
                         background: root.block-incoming ? Theme.warning : root.online ? Theme.success : #a5afbc;
+                        animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-base; easing: Theme.ease-standard; }
                     }
                     Text {
                         x: 25px;
@@ -1011,7 +1192,7 @@ export component MainWindow inherits Window {
                         width: parent.width - 35px;
                         height: 20px;
                         text: root.block-incoming ? "已阻止入站连接" : root.online ? "远程协助已启用" : "远程协助未连接";
-                        font-size: 13.5px;
+                        font-size: Theme.font-small;
                         font-weight: 500;
                         color: Theme.text-secondary;
                         vertical-alignment: center;
@@ -1023,7 +1204,7 @@ export component MainWindow inherits Window {
                         width: parent.width - 35px;
                         height: 18px;
                         text: root.server-label;
-                        font-size: 13px;
+                        font-size: Theme.font-caption;
                         color: Theme.muted;
                         vertical-alignment: center;
                         overflow: elide;
@@ -1043,16 +1224,16 @@ export component MainWindow inherits Window {
                 width: parent.width;
                 height: parent.height;
                 horizontal-stretch: 1;
-                padding-left: 26px;
-                padding-right: 26px;
-                padding-top: 20px;
-                padding-bottom: 10px;
-                spacing: 12px;
+                padding-left: Theme.page-padding;
+                padding-right: Theme.page-padding;
+                padding-top: 18px;
+                padding-bottom: 8px;
+                spacing: 14px;
 
                 HorizontalLayout {
-                    height: 46px;
+                    height: Theme.header-height;
                     horizontal-stretch: 1;
-                    spacing: 10px;
+                    spacing: Theme.space-3;
                     Text {
                         text: root.page == 0 ? "远程控制" : root.page == 1 ? "设备列表" : root.page == 2 ? "文件传输" : "设置";
                         font-size: Theme.font-page;
@@ -1093,7 +1274,7 @@ export component MainWindow inherits Window {
                                 width: parent.width - 208px;
                                 height: 20px;
                                 text: request.title + " 请求远程协助";
-                                font-size: 14.5px;
+                                font-size: Theme.font-control;
                                 font-weight: 600;
                                 color: Theme.text;
                                 vertical-alignment: center;
@@ -1105,7 +1286,7 @@ export component MainWindow inherits Window {
                                 width: parent.width - 208px;
                                 height: 18px;
                                 text: request.permissions;
-                                font-size: 13px;
+                                font-size: Theme.font-small;
                                 color: Theme.muted;
                                 vertical-alignment: center;
                                 overflow: elide;
@@ -1115,7 +1296,7 @@ export component MainWindow inherits Window {
                                 y: 12px;
                                 width: 176px;
                                 height: 36px;
-                                spacing: 8px;
+                                spacing: Theme.space-2;
                                 alignment: end;
                                 AppButton {
                                     min-width: 60px;
@@ -1139,17 +1320,17 @@ export component MainWindow inherits Window {
                 if root.has-clipboard-notice: Rectangle {
                     height: 42px;
                     horizontal-stretch: 1;
-                    border-radius: 10px;
+                    border-radius: Theme.radius-md;
                     background: Theme.warning-soft;
                     border-width: 1px;
-                    border-color: #f2ddb4;
+                    border-color: Theme.warning-border;
                     Glyph {
                         commands: Icons.info;
                         x: 13px;
                         y: 13px;
                         width: 16px;
                         height: 16px;
-                        tint: #a5690d;
+                        tint: Theme.warning;
                         weight: 1.8px;
                     }
                     Text {
@@ -1158,8 +1339,8 @@ export component MainWindow inherits Window {
                         width: parent.width - 300px;
                         height: parent.height;
                         text: "收到来自 " + root.clipboard-banner-title + " 的远程文本（" + root.clipboard-banner-size + " 字节），确认后才写入本机。";
-                        font-size: 13.5px;
-                        color: #8a5b12;
+                        font-size: Theme.font-small;
+                        color: Theme.warning;
                         vertical-alignment: center;
                         overflow: elide;
                     }
@@ -1168,7 +1349,7 @@ export component MainWindow inherits Window {
                         y: 3px;
                         width: 240px;
                         height: 36px;
-                        spacing: 8px;
+                        spacing: Theme.space-2;
                         alignment: end;
                         AppButton {
                             min-width: 120px;
@@ -1189,6 +1370,8 @@ export component MainWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 1;
                     horizontal-stretch: 1;
+                    opacity: root.page-visible ? 1 : 0;
+                    animate opacity { duration: root.page-visible && !Theme.reduce-motion ? Theme.motion-base : 0ms; easing: Theme.ease-standard; }
 
                     // ---------------- 远程控制 ----------------
                     if root.page == 0: home-scroll := ScrollView {
@@ -1197,20 +1380,22 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             width: home-scroll.visible-width;
                             horizontal-stretch: 1;
-                            spacing: 12px;
+                            spacing: 14px;
                             alignment: start;
 
-                            VerticalLayout {
-                                spacing: 12px;
+                            // 首页主操作：接受协助与协助他人并列，减少纵向滚动与视觉断层。
+                            HorizontalLayout {
+                                spacing: 14px;
                                 horizontal-stretch: 1;
                                 Card {
                                     horizontal-stretch: 1;
+                                    vertical-stretch: 1;
                                     VerticalLayout {
-                                        padding: 20px;
-                                        spacing: 12px;
+                                        padding: Theme.space-5;
+                                        spacing: 14px;
                                         HorizontalLayout {
                                             height: 40px;
-                                            spacing: 12px;
+                                            spacing: Theme.space-3;
                                             IconBadge { size: 40px; icon: Icons.monitor; }
                                             Text {
                                                 text: "接受远程协助";
@@ -1236,9 +1421,9 @@ export component MainWindow inherits Window {
                                         Rectangle {
                                             height: 116px;
                                             border-radius: Theme.radius-md;
-                                            background: #f6f9fd;
+                                            background: Theme.card-soft;
                                             border-width: 1px;
-                                            border-color: #e7edf6;
+                                            border-color: Theme.border;
                                             VerticalLayout {
                                                 padding-left: 16px;
                                                 padding-right: 10px;
@@ -1247,7 +1432,7 @@ export component MainWindow inherits Window {
                                                 spacing: 2px;
                                                 HorizontalLayout {
                                                     height: 44px;
-                                                    spacing: 8px;
+                                                    spacing: Theme.space-2;
                                                     VerticalLayout {
                                                         horizontal-stretch: 1;
                                                         height: 41px;
@@ -1262,9 +1447,9 @@ export component MainWindow inherits Window {
                                                         }
                                                         Text {
                                                             text: root.local-number == "" ? "— — —" : root.local-number;
-                                                            font-size: 21px;
+                                                            font-size: Theme.font-code;
                                                             font-weight: 600;
-                                                            color: #244a7e;
+                                                            color: Theme.code;
                                                             letter-spacing: 1px;
                                                             height: 24px;
                                                             vertical-alignment: center;
@@ -1279,11 +1464,11 @@ export component MainWindow inherits Window {
                                                 }
                                                 Rectangle {
                                                     height: 1px;
-                                                    background: #e3eaf4;
+                                                    background: Theme.divider;
                                                 }
                                                 HorizontalLayout {
                                                     height: 44px;
-                                                    spacing: 8px;
+                                                    spacing: Theme.space-2;
                                                     VerticalLayout {
                                                         horizontal-stretch: 1;
                                                         height: 41px;
@@ -1298,9 +1483,9 @@ export component MainWindow inherits Window {
                                                         }
                                                         Text {
                                                             text: root.local-pin == "" ? "------" : root.local-pin;
-                                                            font-size: 21px;
+                                                            font-size: Theme.font-code;
                                                             font-weight: 600;
-                                                            color: #244a7e;
+                                                            color: Theme.code;
                                                             letter-spacing: 2px;
                                                             height: 24px;
                                                             vertical-alignment: center;
@@ -1315,6 +1500,7 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                         }
+                                        Rectangle { vertical-stretch: 1; background: transparent; }
                                         AppButton {
                                             height: 40px;
                                             horizontal-stretch: 1;
@@ -1328,12 +1514,13 @@ export component MainWindow inherits Window {
                                 }
                                 Card {
                                     horizontal-stretch: 1;
+                                    vertical-stretch: 1;
                                     VerticalLayout {
-                                        padding: 20px;
-                                        spacing: 12px;
+                                        padding: Theme.space-5;
+                                        spacing: 14px;
                                         HorizontalLayout {
                                             height: 40px;
-                                            spacing: 12px;
+                                            spacing: Theme.space-3;
                                             IconBadge { size: 40px; icon: Icons.link; }
                                             Text {
                                                 text: "远程协助他人";
@@ -1368,9 +1555,16 @@ export component MainWindow inherits Window {
                                             enabled: !root.busy;
                                             accepted => { root.view-code(view-code.text, view-pin.text); view-pin.text = ""; }
                                         }
+                                        Text {
+                                            text: "支持 9 位控制码或完整连接口令；连接前由对方确认授权范围。";
+                                            font-size: Theme.font-caption;
+                                            color: Theme.muted;
+                                            wrap: word-wrap;
+                                        }
+                                        Rectangle { vertical-stretch: 1; background: transparent; }
                                         HorizontalLayout {
                                             height: 40px;
-                                            spacing: 8px;
+                                            spacing: Theme.space-2;
                                             AppButton {
                                                 horizontal-stretch: 1;
                                                 primary: true;
@@ -1395,19 +1589,13 @@ export component MainWindow inherits Window {
                             if root.sessions.length > 0: Card {
                                 horizontal-stretch: 1;
                                 VerticalLayout {
-                                    padding: 16px;
-                                    spacing: 8px;
+                                    padding: Theme.space-4;
+                                    spacing: Theme.space-2;
                                     HorizontalLayout {
                                         height: 26px;
-                                        spacing: 8px;
-                                        Text {
-                                            text: "活动会话";
-                                            font-size: 16.5px;
-                                            font-weight: 600;
-                                            color: Theme.text;
-                                            vertical-alignment: center;
-                                        }
-                                        Badge { text: "\{root.sessions.length}"; tone: #f1f4f9; ink: Theme.text-secondary; }
+                                        spacing: Theme.space-2;
+                                        SectionTitle { text: "活动会话"; }
+                                        Badge { text: "\{root.sessions.length}"; tone: Theme.hover; ink: Theme.text-secondary; }
                                         Rectangle { horizontal-stretch: 1; background: transparent; }
                                         AppButton {
                                             link: true;
@@ -1475,16 +1663,16 @@ export component MainWindow inherits Window {
                             }
 
                             Card {
-                                height: 56px;
+                                height: 58px;
                                 horizontal-stretch: 1;
                                 VerticalLayout {
-                                    padding-left: 14px;
-                                    padding-right: 14px;
-                                    padding-top: 12px;
-                                    padding-bottom: 12px;
+                                    padding-left: Theme.space-4;
+                                    padding-right: Theme.space-4;
+                                    padding-top: Theme.space-3;
+                                    padding-bottom: Theme.space-3;
                                     HorizontalLayout {
-                                        height: 32px;
-                                        spacing: 8px;
+                                        height: 34px;
+                                        spacing: Theme.space-2;
                                         alignment: start;
                                         Text {
                                             text: "画质";
@@ -1531,25 +1719,24 @@ export component MainWindow inherits Window {
                     if root.page == 1: VerticalLayout {
                         vertical-stretch: 1;
                         horizontal-stretch: 1;
-                        spacing: 10px;
+                        spacing: Theme.space-3;
                         if root.account-name != "": HorizontalLayout {
                             height: 22px;
                             Text {
                                 text: "点击设备名称可重命名或解除绑定";
-                                font-size: 13px;
+                                font-size: Theme.font-small;
                                 color: Theme.muted;
                                 vertical-alignment: center;
                             }
                             Rectangle { horizontal-stretch: 1; background: transparent; }
                             if root.devices.length > 0: Text {
                                 text: "\{root.devices.length} 台设备";
-                                font-size: 13px;
+                                font-size: Theme.font-small;
                                 color: Theme.muted;
                                 vertical-alignment: center;
                             }
                         }
                         if root.account-name == "": HorizontalLayout {
-                            height: 232px;
                             horizontal-stretch: 1;
                             HintCard {
                                 title: "登录后查看已绑定设备";
@@ -1559,7 +1746,6 @@ export component MainWindow inherits Window {
                             }
                         }
                         if root.account-name != "" && root.devices.length == 0: HorizontalLayout {
-                            height: 194px;
                             horizontal-stretch: 1;
                             HintCard {
                                 icon: Icons.monitor;
@@ -1572,67 +1758,68 @@ export component MainWindow inherits Window {
                             vertical-stretch: 1;
                             horizontal-stretch: 1;
                             for device in root.devices: Rectangle {
-                                height: 68px;
+                                height: 74px;
                                 background: transparent;
                                 Rectangle {
                                     width: 100%;
-                                    height: 60px;
-                                    border-radius: 11px;
-                                    background: row-touch.has-hover ? #f7faff : Theme.card;
+                                    height: 66px;
+                                    border-radius: Theme.radius-md;
+                                    background: row-touch.has-hover ? Theme.hover : Theme.card;
                                     border-width: 1px;
                                     border-color: row-touch.has-hover ? Theme.accent-border : Theme.border;
+                                    animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
+                                    animate border-color { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
                                     IconBadge {
-                                        x: 13px;
-                                        y: 12px;
+                                        x: 14px;
+                                        y: 15px;
                                         size: 36px;
                                         icon: Icons.monitor;
                                     }
                                     name-text := Text {
-                                        x: 62px;
-                                        y: 9px;
+                                        x: 64px;
+                                        y: 13px;
                                         width: Math.min(name-text.preferred-width, 320px);
                                         height: 21px;
                                         text: device.name;
-                                        font-size: 15px;
+                                        font-size: Theme.font-body;
                                         font-weight: 600;
                                         color: Theme.text;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
                                     if device.local: Badge {
-                                        x: 62px + name-text.width + 8px;
-                                        y: 11px;
+                                        x: 64px + name-text.width + 8px;
+                                        y: 15px;
                                         text: "本机";
                                     }
                                     HorizontalLayout {
-                                        x: 62px;
-                                        y: 31px;
-                                        width: parent.width - 330px;
+                                        x: 64px;
+                                        y: 37px;
+                                        width: parent.width - 332px;
                                         height: 18px;
                                         spacing: 6px;
                                         StatusDot {
                                             y: 6px;
-                                            tone: device.online ? Theme.success : #b6c1ce;
+                                            tone: device.online ? Theme.success : Theme.placeholder;
                                         }
                                         Text {
                                             text: device.online ? "在线" : "离线";
-                                            font-size: 13px;
+                                            font-size: Theme.font-small;
                                             color: device.online ? Theme.success : Theme.muted;
                                             vertical-alignment: center;
                                         }
                                     }
                                     HorizontalLayout {
-                                        x: parent.width - 190px;
-                                        y: 12px;
-                                        width: 176px;
-                                        height: 36px;
-                                        spacing: 6px;
+                                        x: parent.width - 194px;
+                                        y: 16px;
+                                        width: 178px;
+                                        height: 34px;
+                                        spacing: Theme.space-2;
                                         alignment: end;
                                         if !device.local: AppButton {
                                             text: "文件";
                                             min-width: 58px;
                                             max-width: 58px;
-                                            height: 32px;
                                             enabled: device.online && !root.busy;
                                             clicked => { root.connect-pending = true; root.connect-device(device.id); }
                                         }
@@ -1641,7 +1828,6 @@ export component MainWindow inherits Window {
                                             primary: true;
                                             min-width: 64px;
                                             max-width: 64px;
-                                            height: 32px;
                                             enabled: device.online && !root.busy;
                                             clicked => { root.connect-pending = true; root.view-device(device.id); }
                                         }
@@ -1650,7 +1836,7 @@ export component MainWindow inherits Window {
                                     row-touch := TouchArea {
                                         x: 0px;
                                         y: 0px;
-                                        width: parent.width - 200px;
+                                        width: parent.width - 204px;
                                         height: parent.height;
                                         mouse-cursor: pointer;
                                         clicked => {
@@ -1663,32 +1849,30 @@ export component MainWindow inherits Window {
                     }
 
                     // ---------------- 文件传输 ----------------
-                    if root.page == 2: VerticalLayout {
+                    if root.page == 2: files-scroll := ScrollView {
                         vertical-stretch: 1;
                         horizontal-stretch: 1;
-                        spacing: 6px;
+                        VerticalLayout {
+                            width: files-scroll.visible-width;
+                            min-height: files-scroll.visible-height - 2px;
+                            spacing: 10px;
+                            horizontal-stretch: 1;
 
                         if !root.has-file-sessions: Card {
                             height: 140px;
                             horizontal-stretch: 1;
                             VerticalLayout {
-                                padding: 16px;
+                                padding: Theme.space-4;
                                 spacing: 10px;
                                 HorizontalLayout {
                                     height: 26px;
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     IconBadge { size: 26px; icon: Icons.link; }
-                                    Text {
-                                        text: "通过控制码连接";
-                                        font-size: 16.5px;
-                                        font-weight: 600;
-                                        color: Theme.text;
-                                        vertical-alignment: center;
-                                    }
+                                    SectionTitle { text: "通过控制码连接"; height: 26px; }
                                 }
                                 HorizontalLayout {
                                     height: Theme.input-height;
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     file-code := TextField { placeholder: "控制码或连接口令"; enabled: !root.busy; }
                                     file-pin := TextField {
                                         min-width: 158px;
@@ -1716,19 +1900,13 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        HorizontalLayout {
+                        if !root.has-file-sessions: HorizontalLayout {
                             height: 26px;
-                            spacing: 8px;
-                            Text {
-                                text: "我的设备";
-                                font-size: 16.5px;
-                                font-weight: 600;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                            }
+                            spacing: Theme.space-2;
+                            SectionTitle { text: "我的设备"; }
                             if root.account-name != "" && root.devices.length > 0: Badge {
                                 text: "\{root.devices.length}";
-                                tone: #f1f4f9;
+                                tone: Theme.hover;
                                 ink: Theme.text-secondary;
                             }
                             Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -1737,20 +1915,11 @@ export component MainWindow inherits Window {
                                 text: "刷新";
                                 clicked => { root.refresh-devices(); }
                             }
-                            if root.has-file-sessions: AppButton {
-                                link: true;
-                                text: root.files-devices-open ? "收起设备" : "切换设备";
-                                clicked => {
-                                    root.files-devices-open = !root.files-devices-open;
-                                    root.files-connect-open = false;
-                                }
-                            }
                         }
 
                         if !root.has-file-sessions: VerticalLayout {
-                            spacing: 8px;
+                            spacing: Theme.space-2;
                             if root.account-name == "": HorizontalLayout {
-                                height: 232px;
                                 horizontal-stretch: 1;
                                 HintCard {
                                     title: "登录后查看已绑定设备";
@@ -1760,7 +1929,6 @@ export component MainWindow inherits Window {
                                 }
                             }
                             if root.account-name != "" && root.devices.length == 0: HorizontalLayout {
-                                height: 194px;
                                 horizontal-stretch: 1;
                                 HintCard {
                                     icon: Icons.monitor;
@@ -1787,15 +1955,17 @@ export component MainWindow inherits Window {
                                         interactive: true;
                                         viewport-width: device-cards.preferred-width;
                                         device-cards := HorizontalLayout {
-                                            spacing: 8px;
+                                            spacing: Theme.space-2;
                                             alignment: start;
                                             for device in root.devices: Rectangle {
                                                 width: 252px;
                                                 height: 60px;
                                                 border-radius: Theme.radius-md;
-                                                background: Theme.card;
+                                                background: card-touch.has-hover ? Theme.hover : Theme.card;
                                                 border-width: 1px;
-                                                border-color: Theme.border;
+                                                border-color: card-touch.has-hover ? Theme.accent-border : Theme.border;
+                                                animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
+                                                animate border-color { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
                                                 IconBadge {
                                                     x: 10px;
                                                     y: 13px;
@@ -1821,7 +1991,7 @@ export component MainWindow inherits Window {
                                                     spacing: 6px;
                                                     StatusDot {
                                                         y: 5px;
-                                                        tone: device.online ? Theme.success : #b6c1ce;
+                                                        tone: device.online ? Theme.success : Theme.placeholder;
                                                     }
                                                     Text {
                                                         text: device.online ? "在线" : "离线";
@@ -1834,6 +2004,20 @@ export component MainWindow inherits Window {
                                                     x: parent.width - 58px;
                                                     y: 20px;
                                                     text: "本机";
+                                                }
+                                                card-touch := TouchArea {
+                                                    x: 0px;
+                                                    y: 0px;
+                                                    width: parent.width - (device.local ? 0px : 78px);
+                                                    height: parent.height;
+                                                    enabled: !device.local;
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        if device.online && !root.busy && root.account-name != "" {
+                                                            root.connect-pending = true;
+                                                            root.connect-device(device.id);
+                                                        }
+                                                    }
                                                 }
                                                 if !device.local: AppButton {
                                                     x: parent.width - 74px;
@@ -1899,6 +2083,14 @@ export component MainWindow inherits Window {
                             }
                             AppButton {
                                 link: true;
+                                text: root.files-devices-open ? "收起设备" : "切换设备";
+                                clicked => {
+                                    root.files-devices-open = !root.files-devices-open;
+                                    root.files-connect-open = false;
+                                }
+                            }
+                            AppButton {
+                                link: true;
                                 text: root.files-connect-open ? "收起" : "新建连接";
                                 clicked => {
                                     root.files-connect-open = !root.files-connect-open;
@@ -1923,7 +2115,7 @@ export component MainWindow inherits Window {
                                 padding-bottom: 8px;
                                 HorizontalLayout {
                                     height: 40px;
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     Text {
                                         text: "新连接";
                                         font-size: Theme.font-small;
@@ -1956,14 +2148,14 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 1;
                             vertical-stretch: 1;
                             VerticalLayout {
-                                padding: 16px;
+                                padding: Theme.space-4;
                                 spacing: 10px;
                                 HorizontalLayout {
                                     height: 24px;
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     Text {
                                         text: "选择设备发起文件传输";
-                                        font-size: 16.5px;
+                                        font-size: Theme.font-section;
                                         font-weight: 600;
                                         color: Theme.text;
                                         vertical-alignment: center;
@@ -2005,7 +2197,7 @@ export component MainWindow inherits Window {
                                         for device in root.devices: Rectangle {
                                             height: 52px;
                                             border-radius: Theme.radius-md;
-                                            background: #fbfcfe;
+                                            background: Theme.card-soft;
                                             border-width: 1px;
                                             border-color: Theme.border;
                                             IconBadge {
@@ -2033,7 +2225,7 @@ export component MainWindow inherits Window {
                                                 spacing: 6px;
                                                 StatusDot {
                                                     y: 5px;
-                                                    tone: device.online ? Theme.success : #b6c1ce;
+                                                    tone: device.online ? Theme.success : Theme.placeholder;
                                                 }
                                                 Text {
                                                     text: device.online ? "在线" : "离线 · 上线后可连接";
@@ -2078,7 +2270,7 @@ export component MainWindow inherits Window {
                                 max-width: 380px;
                                 vertical-stretch: 1;
                                 VerticalLayout {
-                                    padding: 12px;
+                                    padding: Theme.space-3;
                                     spacing: 6px;
                                     HorizontalLayout {
                                         height: 28px;
@@ -2086,7 +2278,7 @@ export component MainWindow inherits Window {
                                         IconBadge { size: 24px; icon: Icons.folder; }
                                         Text {
                                             text: "本地文件";
-                                            font-size: 14.5px;
+                                            font-size: Theme.font-control;
                                             font-weight: 600;
                                             color: Theme.text;
                                             vertical-alignment: center;
@@ -2102,7 +2294,7 @@ export component MainWindow inherits Window {
                                         spacing: 6px;
                                         Text {
                                             text: root.local-caption;
-                                            font-size: 13px;
+                                            font-size: Theme.font-caption;
                                             color: Theme.muted;
                                             vertical-alignment: center;
                                             overflow: elide;
@@ -2117,25 +2309,27 @@ export component MainWindow inherits Window {
                                     Rectangle {
                                         vertical-stretch: 1;
                                         min-height: 60px;
-                                        border-radius: 8px;
+                                        border-radius: Theme.radius-md;
                                         border-width: 1px;
-                                        border-color: #edf1f7;
+                                        border-color: Theme.divider;
                                         clip: true;
                                         ListView {
                                             horizontal-stretch: 1;
                                             vertical-stretch: 1;
                                             for entry[index] in root.local-entries: Rectangle {
-                                                height: 30px;
+                                                height: 32px;
                                                 background: root.local-selected == entry.path
-                                                    ? #eef4ff
-                                                    : Math.mod(index, 2) == 0 ? #ffffff : #fafbfd;
+                                                    ? Theme.accent-soft
+                                                    : local-row-hover.has-hover ? Theme.hover
+                                                    : Math.mod(index, 2) == 0 ? Theme.card : Theme.stripe;
+                                                animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
                                                 Glyph {
                                                     commands: entry.directory ? Icons.folder : Icons.file;
                                                     x: 8px;
-                                                    y: 8px;
+                                                    y: 9px;
                                                     width: 15px;
                                                     height: 15px;
-                                                    tint: entry.directory ? #4b83e8 : #94a3b8;
+                                                    tint: entry.directory ? Theme.accent : Theme.placeholder;
                                                     weight: 1.7px;
                                                 }
                                                 Text {
@@ -2144,7 +2338,7 @@ export component MainWindow inherits Window {
                                                     width: parent.width - 100px;
                                                     height: parent.height;
                                                     text: entry.name;
-                                                    font-size: 13.5px;
+                                                    font-size: Theme.font-small;
                                                     color: Theme.text;
                                                     vertical-alignment: center;
                                                     overflow: elide;
@@ -2155,12 +2349,12 @@ export component MainWindow inherits Window {
                                                     width: 62px;
                                                     height: parent.height;
                                                     text: entry.size;
-                                                    font-size: 13px;
+                                                    font-size: Theme.font-caption;
                                                     color: Theme.muted;
                                                     horizontal-alignment: right;
                                                     vertical-alignment: center;
                                                 }
-                                                TouchArea {
+                                                local-row-hover := TouchArea {
                                                     mouse-cursor: pointer;
                                                     clicked => {
                                                         if entry.directory {
@@ -2175,7 +2369,7 @@ export component MainWindow inherits Window {
                                         }
                                         if root.local-entries.length == 0: Text {
                                             text: "选择磁盘或目录";
-                                            font-size: 13px;
+                                            font-size: Theme.font-caption;
                                             color: Theme.muted;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
@@ -2183,7 +2377,7 @@ export component MainWindow inherits Window {
                                     }
                                     Text {
                                         text: root.upload-source == "" ? "未选择待上传文件" : root.upload-source;
-                                        font-size: 13px;
+                                        font-size: Theme.font-caption;
                                         color: root.upload-source == "" ? Theme.muted : Theme.accent;
                                         height: 15px;
                                         overflow: elide;
@@ -2212,7 +2406,7 @@ export component MainWindow inherits Window {
                                 horizontal-stretch: 1;
                                 vertical-stretch: 1;
                                 VerticalLayout {
-                                    padding: 12px;
+                                    padding: Theme.space-3;
                                     spacing: 6px;
                                     HorizontalLayout {
                                         height: 28px;
@@ -2220,7 +2414,7 @@ export component MainWindow inherits Window {
                                         IconBadge { size: 24px; icon: Icons.file; }
                                         Text {
                                             text: "远程文件";
-                                            font-size: 14.5px;
+                                            font-size: Theme.font-control;
                                             font-weight: 600;
                                             color: Theme.text;
                                             vertical-alignment: center;
@@ -2228,7 +2422,7 @@ export component MainWindow inherits Window {
                                         Rectangle { horizontal-stretch: 1; background: transparent; }
                                         Text {
                                             text: root.file-busy ? "读取中…" : root.remote-file == "" ? "单击文件选中" : "已选：" + root.remote-file;
-                                            font-size: 13px;
+                                            font-size: Theme.font-caption;
                                             color: root.remote-file == "" ? Theme.muted : Theme.accent;
                                             vertical-alignment: center;
                                             horizontal-alignment: right;
@@ -2287,25 +2481,27 @@ export component MainWindow inherits Window {
                                     Rectangle {
                                         vertical-stretch: 1;
                                         min-height: 50px;
-                                        border-radius: 8px;
+                                        border-radius: Theme.radius-md;
                                         border-width: 1px;
-                                        border-color: #edf1f7;
+                                        border-color: Theme.divider;
                                         clip: true;
                                         ListView {
                                             horizontal-stretch: 1;
                                             vertical-stretch: 1;
                                             for entry[index] in root.entries: Rectangle {
-                                                height: 31px;
+                                                height: 32px;
                                                 background: root.remote-file == entry.name
-                                                    ? #eef4ff
-                                                    : Math.mod(index, 2) == 0 ? #ffffff : #fafbfd;
+                                                    ? Theme.accent-soft
+                                                    : remote-row-hover.has-hover ? Theme.hover
+                                                    : Math.mod(index, 2) == 0 ? Theme.card : Theme.stripe;
+                                                animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
                                                 Glyph {
                                                     commands: entry.directory ? Icons.folder : Icons.file;
                                                     x: 9px;
-                                                    y: 8px;
+                                                    y: 9px;
                                                     width: 15px;
                                                     height: 15px;
-                                                    tint: entry.directory ? #4b83e8 : #94a3b8;
+                                                    tint: entry.directory ? Theme.accent : Theme.placeholder;
                                                     weight: 1.7px;
                                                 }
                                                 Text {
@@ -2314,7 +2510,7 @@ export component MainWindow inherits Window {
                                                     width: parent.width - 110px;
                                                     height: parent.height;
                                                     text: entry.name;
-                                                    font-size: 13.5px;
+                                                    font-size: Theme.font-small;
                                                     color: Theme.text;
                                                     vertical-alignment: center;
                                                     overflow: elide;
@@ -2325,12 +2521,12 @@ export component MainWindow inherits Window {
                                                     width: 74px;
                                                     height: parent.height;
                                                     text: entry.directory ? "文件夹" : entry.size;
-                                                    font-size: 13px;
+                                                    font-size: Theme.font-caption;
                                                     color: Theme.muted;
                                                     horizontal-alignment: right;
                                                     vertical-alignment: center;
                                                 }
-                                                TouchArea {
+                                                remote-row-hover := TouchArea {
                                                     enabled: !root.file-busy;
                                                     mouse-cursor: pointer;
                                                     clicked => {
@@ -2344,7 +2540,7 @@ export component MainWindow inherits Window {
                                         }
                                         if root.entries.length == 0: Text {
                                             text: "此目录为空，或尚未读取。";
-                                            font-size: 13px;
+                                            font-size: Theme.font-caption;
                                             color: Theme.muted;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
@@ -2424,7 +2620,7 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
                                 Text {
                                     text: "连接设备后开始文件传输";
-                                    font-size: 16px;
+                                    font-size: Theme.font-section;
                                     font-weight: 600;
                                     color: Theme.text-secondary;
                                     horizontal-alignment: center;
@@ -2439,21 +2635,15 @@ export component MainWindow inherits Window {
                         }
 
                         if root.has-transfers: Card {
-                            height: 88px;
+                            height: 96px;
                             horizontal-stretch: 1;
                             VerticalLayout {
-                                padding: 8px;
-                                spacing: 4px;
+                                padding: 10px;
+                                spacing: 6px;
                                 HorizontalLayout {
-                                    height: 18px;
-                                    spacing: 8px;
-                                    Text {
-                                        text: "传输任务";
-                                        font-size: 14.5px;
-                                        font-weight: 600;
-                                        color: Theme.text;
-                                        vertical-alignment: center;
-                                    }
+                                    height: 20px;
+                                    spacing: Theme.space-2;
+                                    SectionTitle { text: "传输任务"; height: 20px; }
                                     Rectangle { horizontal-stretch: 1; background: transparent; }
                                 }
                                 transfers-scroll := ScrollView {
@@ -2461,7 +2651,7 @@ export component MainWindow inherits Window {
                                     horizontal-stretch: 1;
                                     VerticalLayout {
                                         width: transfers-scroll.visible-width;
-                                        spacing: 4px;
+                                        spacing: Theme.space-1;
                                         for session in root.sessions: Rectangle {
                                             visible: session.transfer-state != "";
                                             height: 44px;
@@ -2480,7 +2670,7 @@ export component MainWindow inherits Window {
                                                 width: parent.width - 150px;
                                                 height: 18px;
                                                 text: session.transfer-name;
-                                                font-size: 13.5px;
+                                                font-size: Theme.font-small;
                                                 font-weight: 500;
                                                 color: Theme.text;
                                                 vertical-alignment: center;
@@ -2492,7 +2682,7 @@ export component MainWindow inherits Window {
                                                 width: parent.width - 150px;
                                                 height: 15px;
                                                 text: session.transfer-state + (session.transfer-bytes != "" ? " · " + session.transfer-bytes : "") + (session.transfer-error != "" ? " · " + session.transfer-error : "");
-                                                font-size: 13px;
+                                                font-size: Theme.font-caption;
                                                 color: session.transfer-error != "" ? Theme.danger : Theme.muted;
                                                 vertical-alignment: center;
                                                 overflow: elide;
@@ -2503,7 +2693,7 @@ export component MainWindow inherits Window {
                                                 width: 110px;
                                                 height: 15px;
                                                 text: session.transfer-speed;
-                                                font-size: 13px;
+                                                font-size: Theme.font-caption;
                                                 color: Theme.text-secondary;
                                                 horizontal-alignment: right;
                                                 vertical-alignment: center;
@@ -2527,82 +2717,90 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                        }
                     }
 
                     // ---------------- 设置 ----------------
                     if root.page == 3: VerticalLayout {
                         vertical-stretch: 1;
                         horizontal-stretch: 1;
-                        spacing: 12px;
+                        spacing: 14px;
 
-                        HorizontalLayout {
-                            height: 36px;
-                            spacing: 6px;
-                            alignment: start;
-                            TabItem {
-                                label: "远程控制";
-                                selected: root.settings-tab == 0;
-                                clicked => { root.settings-tab = 0; }
-                            }
-                            TabItem {
-                                label: "画质与声音";
-                                selected: root.settings-tab == 1;
-                                clicked => { root.settings-tab = 1; }
-                            }
-                            TabItem {
-                                label: "网络与传输";
-                                selected: root.settings-tab == 2;
-                                clicked => { root.settings-tab = 2; }
-                            }
-                            TabItem {
-                                label: "账号与安全";
-                                selected: root.settings-tab == 3;
-                                clicked => { root.settings-tab = 3; }
-                            }
-                            TabItem {
-                                label: "关于与诊断";
-                                selected: root.settings-tab == 4;
-                                clicked => { root.settings-tab = 4; }
-                            }
-                            Rectangle { horizontal-stretch: 1; background: transparent; }
-                            if root.saving-settings: Text {
-                                text: "正在保存…";
-                                font-size: Theme.font-small;
-                                color: Theme.muted;
-                                vertical-alignment: center;
-                            }
-                            if !root.saving-settings && root.save-feedback != "": HorizontalLayout {
-                                height: 20px;
-                                spacing: 5px;
-                                alignment: end;
-                                Glyph {
-                                    commands: Icons.check;
-                                    width: 14px;
-                                    height: 14px;
-                                    tint: Theme.success;
-                                    weight: 2px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 0px;
+                            HorizontalLayout {
+                                height: 38px;
+                                spacing: 6px;
+                                alignment: start;
+                                TabItem {
+                                    label: "通用";
+                                    selected: root.settings-tab == 0;
+                                    clicked => { root.settings-tab = 0; }
                                 }
-                                Text {
-                                    text: root.save-feedback;
+                                TabItem {
+                                    label: "画质与声音";
+                                    selected: root.settings-tab == 1;
+                                    clicked => { root.settings-tab = 1; }
+                                }
+                                TabItem {
+                                    label: "网络与传输";
+                                    selected: root.settings-tab == 2;
+                                    clicked => { root.settings-tab = 2; }
+                                }
+                                TabItem {
+                                    label: "账号与安全";
+                                    selected: root.settings-tab == 3;
+                                    clicked => { root.settings-tab = 3; }
+                                }
+                                TabItem {
+                                    label: "关于与诊断";
+                                    selected: root.settings-tab == 4;
+                                    clicked => { root.settings-tab = 4; }
+                                }
+                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                if root.saving-settings: Text {
+                                    text: "正在保存…";
                                     font-size: Theme.font-small;
-                                    color: Theme.success;
+                                    color: Theme.muted;
                                     vertical-alignment: center;
                                 }
+                                if !root.saving-settings && root.save-feedback != "": HorizontalLayout {
+                                    height: 20px;
+                                    spacing: 5px;
+                                    alignment: end;
+                                    Glyph {
+                                        commands: Icons.check;
+                                        width: 14px;
+                                        height: 14px;
+                                        tint: Theme.success;
+                                        weight: 2px;
+                                    }
+                                    Text {
+                                        text: root.save-feedback;
+                                        font-size: Theme.font-small;
+                                        color: Theme.success;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
+                            Rectangle { height: 1px; background: Theme.divider; }
                         }
 
                         settings-scroll := ScrollView {
                             horizontal-stretch: 1;
                             vertical-stretch: 1;
+                            opacity: root.tab-visible ? 1 : 0;
+                            animate opacity { duration: root.tab-visible && !Theme.reduce-motion ? Theme.motion-fast : 0ms; easing: Theme.ease-standard; }
                             VerticalLayout {
                                 width: settings-scroll.visible-width;
                                 horizontal-stretch: 1;
-                                spacing: 12px;
+                                spacing: 14px;
                                 alignment: start;
 
                                 if root.settings-tab == 0: VerticalLayout {
                                     horizontal-stretch: 1;
-                                    spacing: 12px;
+                                    spacing: 14px;
                                     Card {
                                         horizontal-stretch: 1;
                                         VerticalLayout {
@@ -2610,10 +2808,10 @@ export component MainWindow inherits Window {
                                             spacing: 0px;
                                             Text {
                                                 text: "接受远程连接";
-                                                font-size: 16.5px;
+                                                font-size: Theme.font-section;
                                                 font-weight: 600;
                                                 color: Theme.text;
-                                                height: 30px;
+                                                height: 26px;
                                                 vertical-alignment: center;
                                             }
                                             SettingRow {
@@ -2635,13 +2833,13 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 1;
                                         VerticalLayout {
                                             padding: 18px;
-                                            spacing: 8px;
+                                            spacing: Theme.space-2;
                                             HorizontalLayout {
                                                 height: 26px;
-                                                spacing: 8px;
+                                                spacing: Theme.space-2;
                                                 Text {
                                                     text: "共享显示器";
-                                                    font-size: 16.5px;
+                                                    font-size: Theme.font-section;
                                                     font-weight: 600;
                                                     color: Theme.text;
                                                     vertical-alignment: center;
@@ -2683,10 +2881,10 @@ export component MainWindow inherits Window {
                                             spacing: 0px;
                                             Text {
                                                 text: "发起连接时请求";
-                                                font-size: 16.5px;
+                                                font-size: Theme.font-section;
                                                 font-weight: 600;
                                                 color: Theme.text;
-                                                height: 30px;
+                                                height: 26px;
                                                 vertical-alignment: center;
                                             }
                                             SettingRow {
@@ -2697,11 +2895,32 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                     }
+                                    Card {
+                                        horizontal-stretch: 1;
+                                        VerticalLayout {
+                                            padding: 18px;
+                                            spacing: 0px;
+                                            Text {
+                                                text: "界面";
+                                                font-size: Theme.font-section;
+                                                font-weight: 600;
+                                                color: Theme.text;
+                                                height: 26px;
+                                                vertical-alignment: center;
+                                            }
+                                            SettingRow {
+                                                title: "减少界面动效";
+                                                description: "关闭页面、弹窗与控件过渡动画，适合对动态效果敏感或追求极简的场景。";
+                                                checked <=> root.reduce-motion;
+                                                toggled => { root.save-preference("reduce-motion", root.reduce-motion); }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 if root.settings-tab == 1: VerticalLayout {
                                     horizontal-stretch: 1;
-                                    spacing: 12px;
+                                    spacing: 14px;
                                     Card {
                                         horizontal-stretch: 1;
                                         VerticalLayout {
@@ -2709,7 +2928,7 @@ export component MainWindow inherits Window {
                                             spacing: 10px;
                                             Text {
                                                 text: "画面质量";
-                                                font-size: 16.5px;
+                                                font-size: Theme.font-section;
                                                 font-weight: 600;
                                                 color: Theme.text;
                                                 height: 26px;
@@ -2813,7 +3032,7 @@ export component MainWindow inherits Window {
                                             }
                                             HorizontalLayout {
                                                 height: 40px;
-                                                spacing: 8px;
+                                                spacing: Theme.space-2;
                                                 Text {
                                                     text: "码率上限";
                                                     font-size: Theme.font-small;
@@ -2855,10 +3074,10 @@ export component MainWindow inherits Window {
                                             spacing: 0px;
                                             Text {
                                                 text: "声音";
-                                                font-size: 16.5px;
+                                                font-size: Theme.font-section;
                                                 font-weight: 600;
                                                 color: Theme.text;
-                                                height: 30px;
+                                                height: 26px;
                                                 vertical-alignment: center;
                                             }
                                             SettingRow {
@@ -2873,7 +3092,7 @@ export component MainWindow inherits Window {
 
                                 if root.settings-tab == 2: VerticalLayout {
                                     horizontal-stretch: 1;
-                                    spacing: 12px;
+                                    spacing: 14px;
                                     Card {
                                         horizontal-stretch: 1;
                                         VerticalLayout {
@@ -2881,14 +3100,14 @@ export component MainWindow inherits Window {
                                             spacing: 10px;
                                             Text {
                                                 text: "连接模式";
-                                                font-size: 16.5px;
+                                                font-size: Theme.font-section;
                                                 font-weight: 600;
                                                 color: Theme.text;
                                                 height: 26px;
                                             }
                                             HorizontalLayout {
                                                 height: 34px;
-                                                spacing: 8px;
+                                                spacing: Theme.space-2;
                                                 alignment: start;
                                                 Chip {
                                                     text: "服务器模式";
@@ -2958,7 +3177,7 @@ export component MainWindow inherits Window {
                                             spacing: 10px;
                                             Text {
                                                 text: "文件发送带宽";
-                                                font-size: 16.5px;
+                                                font-size: Theme.font-section;
                                                 font-weight: 600;
                                                 color: Theme.text;
                                                 height: 26px;
@@ -3000,7 +3219,7 @@ export component MainWindow inherits Window {
                                             }
                                             HorizontalLayout {
                                                 height: 40px;
-                                                spacing: 8px;
+                                                spacing: Theme.space-2;
                                                 TextField {
                                                     placeholder: "自定义上限（Mbps）";
                                                     text <=> root.upload-limit-text;
@@ -3024,7 +3243,7 @@ export component MainWindow inherits Window {
 
                                 if root.settings-tab == 3: VerticalLayout {
                                     horizontal-stretch: 1;
-                                    spacing: 12px;
+                                    spacing: 14px;
                                     Card {
                                         horizontal-stretch: 1;
                                         VerticalLayout {
@@ -3032,7 +3251,7 @@ export component MainWindow inherits Window {
                                             spacing: 10px;
                                             Text {
                                                 text: "账号";
-                                                font-size: 16.5px;
+                                                font-size: Theme.font-section;
                                                 font-weight: 600;
                                                 color: Theme.text;
                                                 height: 26px;
@@ -3084,10 +3303,10 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 1;
                                         VerticalLayout {
                                             padding: 18px;
-                                            spacing: 8px;
+                                            spacing: Theme.space-2;
                                             HorizontalLayout {
                                                 height: 26px;
-                                                spacing: 8px;
+                                                spacing: Theme.space-2;
                                                 IconBadge {
                                                     size: 24px;
                                                     icon: Icons.shield;
@@ -3096,7 +3315,7 @@ export component MainWindow inherits Window {
                                                 }
                                                 Text {
                                                     text: "安全";
-                                                    font-size: 16.5px;
+                                                    font-size: Theme.font-section;
                                                     font-weight: 600;
                                                     color: Theme.text;
                                                     vertical-alignment: center;
@@ -3126,30 +3345,48 @@ export component MainWindow inherits Window {
 
                                 if root.settings-tab == 4: VerticalLayout {
                                     horizontal-stretch: 1;
-                                    spacing: 12px;
+                                    spacing: 14px;
                                     Card {
                                         horizontal-stretch: 1;
                                         VerticalLayout {
-                                            padding: 18px;
-                                            spacing: 6px;
-                                            Text {
-                                                text: "Foldvia 折距";
-                                                font-size: 16.5px;
-                                                font-weight: 600;
-                                                color: Theme.text;
-                                                height: 26px;
-                                            }
-                                            Text {
-                                                text: "高性能跨平台远程互联软件";
-                                                font-size: Theme.font-small;
-                                                color: Theme.text-secondary;
+                                            padding: Theme.space-5;
+                                            spacing: Theme.space-3;
+                                            HorizontalLayout {
+                                                height: 48px;
+                                                spacing: 14px;
+                                                Rectangle {
+                                                    width: 46px;
+                                                    height: 46px;
+                                                    border-radius: Theme.radius-lg;
+                                                    Image {
+                                                        width: parent.width;
+                                                        height: parent.height;
+                                                        source: @image-url("../../../../assets/branding/logo-64.png");
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    spacing: 2px;
+                                                    Text {
+                                                        text: "Foldvia 折距";
+                                                        font-size: Theme.font-title;
+                                                        font-weight: 600;
+                                                        color: Theme.text;
+                                                    }
+                                                    Text {
+                                                        text: "高性能跨平台远程互联软件";
+                                                        font-size: Theme.font-small;
+                                                        color: Theme.text-secondary;
+                                                    }
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
                                             }
                                             Text {
                                                 text: "折叠距离，自由连接。 · Fold the Distance.";
                                                 font-size: Theme.font-caption;
                                                 color: Theme.muted;
                                             }
-                                            Rectangle { height: 4px; background: transparent; }
+                                            Divider {}
                                             Text {
                                                 text: root.version-text;
                                                 font-size: Theme.font-small;
@@ -3174,10 +3411,10 @@ export component MainWindow inherits Window {
                                             spacing: 10px;
                                             HorizontalLayout {
                                                 height: 26px;
-                                                spacing: 8px;
+                                                spacing: Theme.space-2;
                                                 Text {
                                                     text: "软件更新";
-                                                    font-size: 16.5px;
+                                                    font-size: Theme.font-section;
                                                     font-weight: 600;
                                                     color: Theme.text;
                                                     vertical-alignment: center;
@@ -3250,7 +3487,7 @@ export component MainWindow inherits Window {
                                             }
                                             HorizontalLayout {
                                                 height: 38px;
-                                                spacing: 8px;
+                                                spacing: Theme.space-2;
                                                 alignment: start;
                                                 AppButton {
                                                     primary: true;
@@ -3307,11 +3544,11 @@ export component MainWindow inherits Window {
                                                 height: 160px;
                                                 border-radius: Theme.radius-md;
                                                 border-width: 1px;
-                                                border-color: #e4eaf3;
-                                                background: #fafcff;
+                                                border-color: Theme.border;
+                                                background: Theme.card-soft;
                                                 VerticalLayout {
-                                                    padding: 12px;
-                                                    spacing: 4px;
+                                                    padding: Theme.space-3;
+                                                    spacing: Theme.space-1;
                                                     Text {
                                                         text: root.update-release-name;
                                                         font-size: Theme.font-small;
@@ -3338,7 +3575,7 @@ export component MainWindow inherits Window {
                                             }
                                             HorizontalLayout {
                                                 height: 30px;
-                                                spacing: 12px;
+                                                spacing: Theme.space-3;
                                                 alignment: start;
                                                 AppButton {
                                                     link: true;
@@ -3363,10 +3600,10 @@ export component MainWindow inherits Window {
                                             spacing: 10px;
                                             HorizontalLayout {
                                                 height: 26px;
-                                                spacing: 8px;
+                                                spacing: Theme.space-2;
                                                 Text {
                                                     text: "诊断";
-                                                    font-size: 16.5px;
+                                                    font-size: Theme.font-section;
                                                     font-weight: 600;
                                                     color: Theme.text;
                                                     vertical-alignment: center;
@@ -3374,7 +3611,7 @@ export component MainWindow inherits Window {
                                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                                                 StatusDot {
                                                     y: 9px;
-                                                    tone: root.online ? Theme.success : #b6c1ce;
+                                                    tone: root.online ? Theme.success : Theme.placeholder;
                                                 }
                                                 Text {
                                                     text: root.online ? "已连接" : "未连接";
@@ -3413,43 +3650,60 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+            }
 
-                // 临时消息区：持久连接状态只在侧边栏展示，避免重复。
-                if root.message-text != "" && !root.account-open && !root.device-open && !root.delete-open && !(root.page == 3 && root.settings-tab == 4): Rectangle {
-                    height: 26px;
-                    horizontal-stretch: 1;
-                    Text {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width;
-                        height: parent.height;
-                        text: root.message-text;
-                        font-size: Theme.font-small;
-                        color: Theme.muted;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
+            // 临时消息：浮层提示，不占用页面布局；仅由 message-text 驱动淡入淡出。
+            Rectangle {
+                visible: root.toast-fade > 0.001 && !root.account-open && !root.device-open && !root.delete-open && !(root.page == 3 && root.settings-tab == 4);
+                opacity: root.toast-fade;
+                x: parent.width - self.width - Theme.space-5;
+                y: parent.height - self.height - Theme.space-5 + (1 - root.toast-fade) * 6px;
+                width: Math.min(480px, parent.width - 2 * Theme.space-5);
+                height: 40px;
+                border-radius: Theme.radius-md;
+                background: Theme.text;
+                Glyph {
+                    commands: Icons.info;
+                    x: 14px;
+                    y: 12px;
+                    width: 16px;
+                    height: 16px;
+                    tint: #ffffff;
+                    weight: 1.8px;
+                }
+                Text {
+                    x: 38px;
+                    y: 0px;
+                    width: parent.width - 52px;
+                    height: parent.height;
+                    text: root.message-text;
+                    font-size: Theme.font-small;
+                    color: #ffffff;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
         }
     }
 
     // ---------------- 账号 --------------------------------
-    if root.account-open: Rectangle {
+    Rectangle {
+        visible: root.account-fade > 0.001;
+        opacity: root.account-fade;
         width: root.width;
         height: root.height;
         background: Theme.overlay;
         // 吸收背景点击，避免模态对话框打开时误操作底层页面。
         TouchArea { }
         Rectangle {
-            width: 796px;
-            height: root.account-name == "" ? (root.reset-mode ? 620px : root.register-mode ? 560px : 520px) : 500px;
+            width: Math.min(796px, root.width - 32px);
+            height: Math.min(root.account-name == "" ? (root.reset-mode ? 620px : root.register-mode ? 560px : 520px) : 500px, root.height - 32px);
             x: (root.width - self.width) / 2;
-            y: (root.height - self.height) / 2;
-            border-radius: 18px;
+            y: (root.height - self.height) / 2 + (1 - root.account-fade) * 12px;
+            border-radius: Theme.radius-xl;
             border-width: 1px;
-            border-color: #dbe3ef;
-            background: #ffffff;
+            border-color: Theme.border-strong;
+            background: Theme.card;
             clip: true;
 
             // 品牌区：说明产品定位，避免登录弹窗只剩一张表单。
@@ -3506,9 +3760,9 @@ export component MainWindow inherits Window {
                         }
                         Text {
                             text: "Foldvia";
-                            font-size: 21px;
+                            font-size: Theme.font-brand;
                             font-weight: 700;
-                            color: #ffffff;
+                            color: Theme.on-accent;
                             vertical-alignment: center;
                             letter-spacing: 0.2px;
                         }
@@ -3516,15 +3770,15 @@ export component MainWindow inherits Window {
                     Rectangle { height: 34px; }
                     Text {
                         text: "折叠距离，\n自由连接。";
-                        font-size: 25px;
+                        font-size: Theme.font-page;
                         font-weight: 600;
-                        color: #ffffff;
+                        color: Theme.on-accent;
                         height: 66px;
                         wrap: word-wrap;
                     }
                     Text {
                         text: "端到端加密，连接只属于你与被控设备。";
-                        font-size: 12.5px;
+                        font-size: Theme.font-caption;
                         color: #cddcff;
                         height: 36px;
                         wrap: word-wrap;
@@ -3547,13 +3801,13 @@ export component MainWindow inherits Window {
                                     height: 14px;
                                     x: 6px;
                                     y: 6px;
-                                    tint: #ffffff;
+                                    tint: Theme.on-accent;
                                     weight: 1.7px;
                                 }
                             }
                             Text {
                                 text: "端到端加密与双向身份验证";
-                                font-size: 13px;
+                                font-size: Theme.font-caption;
                                 color: #d8e4ff;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
@@ -3573,13 +3827,13 @@ export component MainWindow inherits Window {
                                     height: 14px;
                                     x: 6px;
                                     y: 6px;
-                                    tint: #ffffff;
+                                    tint: Theme.on-accent;
                                     weight: 1.7px;
                                 }
                             }
                             Text {
                                 text: "低延迟桌面串流与远程输入";
-                                font-size: 13px;
+                                font-size: Theme.font-caption;
                                 color: #d8e4ff;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
@@ -3599,13 +3853,13 @@ export component MainWindow inherits Window {
                                     height: 14px;
                                     x: 6px;
                                     y: 6px;
-                                    tint: #ffffff;
+                                    tint: Theme.on-accent;
                                     weight: 1.7px;
                                 }
                             }
                             Text {
                                 text: "加密文件传输与文本剪贴板";
-                                font-size: 13px;
+                                font-size: Theme.font-caption;
                                 color: #d8e4ff;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
@@ -3615,7 +3869,7 @@ export component MainWindow inherits Window {
                     Rectangle { vertical-stretch: 1; }
                     Text {
                         text: root.version-text;
-                        font-size: 12px;
+                        font-size: Theme.font-overline;
                         color: #a9c2f5;
                         height: 18px;
                         vertical-alignment: center;
@@ -3627,7 +3881,7 @@ export component MainWindow inherits Window {
                 x: 292px;
                 width: parent.width - 292px;
                 height: parent.height;
-                background: #ffffff;
+                background: Theme.card;
                 VerticalLayout {
                     padding-left: 36px;
                     padding-right: 36px;
@@ -3636,7 +3890,7 @@ export component MainWindow inherits Window {
                     spacing: 0px;
                     Text {
                         text: root.account-name == "" ? (root.reset-mode ? "重置密码" : root.register-mode ? "创建账号" : "欢迎回来") : "账号中心";
-                        font-size: 24px;
+                        font-size: Theme.font-page;
                         font-weight: 600;
                         color: Theme.text;
                         height: 32px;
@@ -3645,7 +3899,7 @@ export component MainWindow inherits Window {
                     }
                     Text {
                         text: root.account-name == "" ? (root.reset-mode ? "使用恢复码为账号设置新密码。" : root.register-mode ? "创建账号后可在多台设备间同步授权。" : "登录后可同步已绑定设备并发起远程协助。") : "管理当前账号与密码恢复方式。";
-                        font-size: 13px;
+                        font-size: Theme.font-caption;
                         color: Theme.muted;
                         height: 20px;
                         vertical-alignment: center;
@@ -3653,301 +3907,310 @@ export component MainWindow inherits Window {
                     }
                     Rectangle { height: 24px; }
 
-                if root.account-name == "" && !root.reset-mode: VerticalLayout {
-                    spacing: 0px;
-                    VerticalLayout {
-                        height: 64px;
-                        spacing: 6px;
-                        Text { text: "账号"; font-size: 13px; color: Theme.text-secondary; height: 18px; }
-                        user := TextField { placeholder: "请输入账号"; enabled: !root.busy; }
-                    }
-                    Rectangle { height: 14px; }
-                    VerticalLayout {
-                        height: 64px;
-                        spacing: 6px;
-                        Text { text: "密码"; font-size: 13px; color: Theme.text-secondary; height: 18px; }
-                        password := TextField {
-                            placeholder: root.register-mode ? "设置登录密码" : "请输入密码";
-                            password: true;
-                            enabled: !root.busy;
-                            accepted => { if !root.register-mode { root.submit-login(user.text, password.text, password.text); } }
-                        }
-                    }
-                    if root.register-mode: Text {
-                        text: "密码至少 10 位字符。";
-                        font-size: 12.5px;
-                        color: Theme.muted;
-                        height: 24px;
-                        vertical-alignment: center;
-                    }
-                    if root.register-mode: VerticalLayout {
-                        height: 64px;
-                        spacing: 6px;
-                        Text { text: "确认密码"; font-size: 13px; color: Theme.text-secondary; height: 18px; }
-                        TextField {
-                            placeholder: "再次输入密码";
-                            password: true;
-                            enabled: !root.busy;
-                            text <=> root.confirm-text;
-                            accepted => { root.submit-login(user.text, password.text, root.confirm-text); }
-                        }
-                    }
-                    if !root.register-mode: HorizontalLayout {
-                        height: 28px;
-                        spacing: 8px;
-                        ToggleSwitch { checked <=> root.remember-login; }
-                        Text {
-                            text: "记住登录";
-                            font-size: 13px;
-                            color: Theme.text-secondary;
-                            vertical-alignment: center;
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        AppButton {
-                            link: true;
-                            text: "忘记密码？";
-                            clicked => { root.reset-mode = true; root.form-error = ""; root.confirm-text = ""; }
-                        }
-                    }
-                    Rectangle { height: 6px; }
-                    if root.form-error != "": FormError { message: root.form-error; }
-                    Rectangle { height: 10px; }
-                    AppButton {
-                        height: 44px;
+                    form-scroll := ScrollView {
+                        vertical-stretch: 1;
                         horizontal-stretch: 1;
-                        primary: true;
-                        text: root.auth-pending && root.busy ? (root.register-mode ? "正在创建…" : "正在登录…") : (root.register-mode ? "创建账号" : "登录");
-                        enabled: !root.busy;
-                        clicked => { root.submit-login(user.text, password.text, root.confirm-text); }
-                    }
-                    Rectangle { height: 10px; }
-                    if root.register-mode: AppButton {
-                        link: true;
-                        text: "已有账号？返回登录";
-                        horizontal-stretch: 1;
-                        clicked => { root.register-mode = false; root.form-error = ""; root.confirm-text = ""; }
-                    }
-                    if !root.register-mode: HorizontalLayout {
-                        height: 30px;
-                        spacing: 2px;
-                        alignment: center;
-                        Text {
-                            text: "还没有账号？";
-                            font-size: 13px;
-                            color: Theme.muted;
-                            vertical-alignment: center;
-                        }
-                        AppButton {
-                            link: true;
-                            text: "立即注册";
-                            clicked => { root.register-mode = true; root.form-error = ""; root.confirm-text = ""; }
-                        }
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                    HorizontalLayout {
-                        height: 18px;
-                        spacing: 6px;
-                        alignment: center;
-                        Glyph { width: 14px; height: 14px; commands: Icons.shield; tint: Theme.muted; weight: 1.6px; }
-                        Text {
-                            text: "端到端加密 · 双向身份验证";
-                            font-size: 12px;
-                            color: Theme.muted;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
+                        VerticalLayout {
+                            width: form-scroll.visible-width;
+                            spacing: 0px;
 
-                if root.account-name == "" && root.reset-mode: VerticalLayout {
-                    spacing: 0px;
-                    VerticalLayout {
-                        height: 64px;
-                        spacing: 6px;
-                        Text { text: "账号"; font-size: 13px; color: Theme.text-secondary; height: 18px; }
-                        reset-user := TextField { placeholder: "请输入账号"; enabled: !root.busy; }
-                    }
-                    Rectangle { height: 14px; }
-                    VerticalLayout {
-                        height: 64px;
-                        spacing: 6px;
-                        Text { text: "恢复码"; font-size: 13px; color: Theme.text-secondary; height: 18px; }
-                        reset-code := TextField {
-                            placeholder: "64 位十六进制恢复码";
-                            password: true;
-                            enabled: !root.busy;
-                        }
-                    }
-                    Rectangle { height: 14px; }
-                    VerticalLayout {
-                        height: 64px;
-                        spacing: 6px;
-                        Text { text: "新密码"; font-size: 13px; color: Theme.text-secondary; height: 18px; }
-                        reset-password := TextField {
-                            placeholder: "设置新密码";
-                            password: true;
-                            enabled: !root.busy;
-                            accepted => { root.submit-reset(reset-user.text, reset-code.text, reset-password.text, root.confirm-text); }
-                        }
-                    }
-                    Rectangle { height: 14px; }
-                    VerticalLayout {
-                        height: 64px;
-                        spacing: 6px;
-                        Text { text: "确认新密码"; font-size: 13px; color: Theme.text-secondary; height: 18px; }
-                        TextField {
-                            placeholder: "再次输入新密码";
-                            password: true;
-                            enabled: !root.busy;
-                            text <=> root.confirm-text;
-                            accepted => { root.submit-reset(reset-user.text, reset-code.text, reset-password.text, root.confirm-text); }
-                        }
-                    }
-                    Text {
-                        text: "新密码至少 10 位字符。";
-                        font-size: 12.5px;
-                        color: Theme.muted;
-                        height: 24px;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { height: 6px; }
-                    if root.form-error != "": FormError { message: root.form-error; }
-                    Rectangle { height: 10px; }
-                    AppButton {
-                        height: 44px;
-                        horizontal-stretch: 1;
-                        primary: true;
-                        text: root.auth-pending && root.busy ? "正在重置…" : "重置密码";
-                        enabled: !root.busy;
-                        clicked => { root.submit-reset(reset-user.text, reset-code.text, reset-password.text, root.confirm-text); }
-                    }
-                    Rectangle { height: 10px; }
-                    AppButton {
-                        link: true;
-                        text: "返回账号登录";
-                        horizontal-stretch: 1;
-                        clicked => { root.reset-mode = false; root.form-error = ""; root.confirm-text = ""; }
-                    }
-                }
-
-                if root.account-name != "": VerticalLayout {
-                    spacing: 0px;
-                    Rectangle {
-                        height: 64px;
-                        border-radius: 12px;
-                        background: #f6f9fd;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        Rectangle {
-                            x: 14px;
-                            y: 14px;
-                            width: 36px;
-                            height: 36px;
-                            border-radius: 18px;
-                            background: Theme.accent-soft;
-                            Glyph {
-                                x: 10px;
-                                y: 10px;
-                                width: 16px;
-                                height: 16px;
-                                commands: Icons.user;
-                                tint: Theme.accent;
-                                weight: 1.7px;
+                            if root.account-name == "" && !root.reset-mode: VerticalLayout {
+                                spacing: 0px;
+                                VerticalLayout {
+                                    height: 64px;
+                                    spacing: 6px;
+                                    Text { text: "账号"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 18px; }
+                                    user := TextField { placeholder: "请输入账号"; enabled: !root.busy; }
+                                }
+                                Rectangle { height: 14px; }
+                                VerticalLayout {
+                                    height: 64px;
+                                    spacing: 6px;
+                                    Text { text: "密码"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 18px; }
+                                    password := TextField {
+                                        placeholder: root.register-mode ? "设置登录密码" : "请输入密码";
+                                        password: true;
+                                        enabled: !root.busy;
+                                        accepted => { if !root.register-mode { root.submit-login(user.text, password.text, password.text); } }
+                                    }
+                                }
+                                if root.register-mode: Text {
+                                    text: "密码至少 10 位字符。";
+                                    font-size: Theme.font-caption;
+                                    color: Theme.muted;
+                                    height: 24px;
+                                    vertical-alignment: center;
+                                }
+                                if root.register-mode: VerticalLayout {
+                                    height: 64px;
+                                    spacing: 6px;
+                                    Text { text: "确认密码"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 18px; }
+                                    TextField {
+                                        placeholder: "再次输入密码";
+                                        password: true;
+                                        enabled: !root.busy;
+                                        text <=> root.confirm-text;
+                                        accepted => { root.submit-login(user.text, password.text, root.confirm-text); }
+                                    }
+                                }
+                                if !root.register-mode: HorizontalLayout {
+                                    height: 28px;
+                                    spacing: Theme.space-2;
+                                    ToggleSwitch { checked <=> root.remember-login; }
+                                    Text {
+                                        text: "记住登录";
+                                        font-size: Theme.font-caption;
+                                        color: Theme.text-secondary;
+                                        vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    AppButton {
+                                        link: true;
+                                        text: "忘记密码？";
+                                        clicked => { root.reset-mode = true; root.form-error = ""; root.confirm-text = ""; }
+                                    }
+                                }
+                                Rectangle { height: 6px; }
+                                if root.form-error != "": FormError { message: root.form-error; }
+                                Rectangle { height: 10px; }
+                                AppButton {
+                                    height: 44px;
+                                    horizontal-stretch: 1;
+                                    primary: true;
+                                    text: root.auth-pending && root.busy ? (root.register-mode ? "正在创建…" : "正在登录…") : (root.register-mode ? "创建账号" : "登录");
+                                    enabled: !root.busy;
+                                    clicked => { root.submit-login(user.text, password.text, root.confirm-text); }
+                                }
+                                Rectangle { height: 10px; }
+                                if root.register-mode: AppButton {
+                                    link: true;
+                                    text: "已有账号？返回登录";
+                                    horizontal-stretch: 1;
+                                    clicked => { root.register-mode = false; root.form-error = ""; root.confirm-text = ""; }
+                                }
+                                if !root.register-mode: HorizontalLayout {
+                                    height: 30px;
+                                    spacing: 2px;
+                                    alignment: center;
+                                    Text {
+                                        text: "还没有账号？";
+                                        font-size: Theme.font-caption;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    AppButton {
+                                        link: true;
+                                        text: "立即注册";
+                                        clicked => { root.register-mode = true; root.form-error = ""; root.confirm-text = ""; }
+                                    }
+                                }
+                                Rectangle { vertical-stretch: 1; }
+                                HorizontalLayout {
+                                    height: 18px;
+                                    spacing: 6px;
+                                    alignment: center;
+                                    Glyph { width: 14px; height: 14px; commands: Icons.shield; tint: Theme.muted; weight: 1.6px; }
+                                    Text {
+                                        text: "端到端加密 · 双向身份验证";
+                                        font-size: Theme.font-overline;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
-                        }
-                        Text {
-                            x: 62px;
-                            y: 12px;
-                            width: parent.width - 78px;
-                            height: 22px;
-                            text: root.account-name;
-                            font-size: 15px;
-                            font-weight: 600;
-                            color: Theme.text;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                        Text {
-                            x: 62px;
-                            y: 33px;
-                            width: parent.width - 78px;
-                            height: 18px;
-                            text: "已登录 · 恢复码可在忘记密码时重置账号";
-                            font-size: 12.5px;
-                            color: Theme.muted;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
-                    Rectangle { height: 18px; }
-                    Divider {}
-                    Rectangle { height: 18px; }
-                    Text {
-                        text: "恢复码";
-                        font-size: 15.5px;
-                        font-weight: 600;
-                        color: Theme.text;
-                        height: 22px;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: "仅在生成时显示一次，请复制后妥善保存。";
-                        font-size: 12.5px;
-                        color: Theme.muted;
-                        height: 18px;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { height: 12px; }
-                    VerticalLayout {
-                        height: 64px;
-                        spacing: 6px;
-                        Text { text: "当前密码"; font-size: 13px; color: Theme.text-secondary; height: 18px; }
-                        current-password := TextField {
-                            placeholder: "输入当前密码以生成恢复码";
-                            password: true;
-                            enabled: !root.busy;
-                        }
-                    }
-                    Rectangle { height: 10px; }
-                    HorizontalLayout {
-                        height: 40px;
-                        spacing: 8px;
-                        AppButton {
-                            text: "生成新恢复码";
-                            horizontal-stretch: 1;
-                            enabled: !root.busy;
-                            clicked => {
-                                root.generate-recovery(current-password.text);
-                                current-password.text = "";
-                            }
-                        }
-                        AppButton {
-                            text: "复制恢复码";
-                            primary: true;
-                            horizontal-stretch: 1;
-                            enabled: root.recovery-ready;
-                            clicked => { root.copy-recovery(); }
-                        }
-                    }
-                    Rectangle { height: 12px; }
-                    Text {
-                        text: root.recovery-ready ? "恢复码已生成，请立即复制并妥善保存。" : "生成新恢复码后，旧恢复码将立即失效。";
-                        font-size: 12.5px;
-                        color: root.recovery-ready ? Theme.success : Theme.muted;
-                        height: 18px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    Rectangle { vertical-stretch: 1; }
-                    AppButton {
-                        height: 42px;
-                        text: "退出账号";
-                        danger: true;
-                        horizontal-stretch: 1;
-                        enabled: !root.busy;
-                        clicked => { root.logout(); }
-                    }
-                }
 
+                            if root.account-name == "" && root.reset-mode: VerticalLayout {
+                                spacing: 0px;
+                                VerticalLayout {
+                                    height: 64px;
+                                    spacing: 6px;
+                                    Text { text: "账号"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 18px; }
+                                    reset-user := TextField { placeholder: "请输入账号"; enabled: !root.busy; }
+                                }
+                                Rectangle { height: 14px; }
+                                VerticalLayout {
+                                    height: 64px;
+                                    spacing: 6px;
+                                    Text { text: "恢复码"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 18px; }
+                                    reset-code := TextField {
+                                        placeholder: "64 位十六进制恢复码";
+                                        password: true;
+                                        enabled: !root.busy;
+                                    }
+                                }
+                                Rectangle { height: 14px; }
+                                VerticalLayout {
+                                    height: 64px;
+                                    spacing: 6px;
+                                    Text { text: "新密码"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 18px; }
+                                    reset-password := TextField {
+                                        placeholder: "设置新密码";
+                                        password: true;
+                                        enabled: !root.busy;
+                                        accepted => { root.submit-reset(reset-user.text, reset-code.text, reset-password.text, root.confirm-text); }
+                                    }
+                                }
+                                Rectangle { height: 14px; }
+                                VerticalLayout {
+                                    height: 64px;
+                                    spacing: 6px;
+                                    Text { text: "确认新密码"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 18px; }
+                                    TextField {
+                                        placeholder: "再次输入新密码";
+                                        password: true;
+                                        enabled: !root.busy;
+                                        text <=> root.confirm-text;
+                                        accepted => { root.submit-reset(reset-user.text, reset-code.text, reset-password.text, root.confirm-text); }
+                                    }
+                                }
+                                Text {
+                                    text: "新密码至少 10 位字符。";
+                                    font-size: Theme.font-caption;
+                                    color: Theme.muted;
+                                    height: 24px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { height: 6px; }
+                                if root.form-error != "": FormError { message: root.form-error; }
+                                Rectangle { height: 10px; }
+                                AppButton {
+                                    height: 44px;
+                                    horizontal-stretch: 1;
+                                    primary: true;
+                                    text: root.auth-pending && root.busy ? "正在重置…" : "重置密码";
+                                    enabled: !root.busy;
+                                    clicked => { root.submit-reset(reset-user.text, reset-code.text, reset-password.text, root.confirm-text); }
+                                }
+                                Rectangle { height: 10px; }
+                                AppButton {
+                                    link: true;
+                                    text: "返回账号登录";
+                                    horizontal-stretch: 1;
+                                    clicked => { root.reset-mode = false; root.form-error = ""; root.confirm-text = ""; }
+                                }
+                            }
+
+                            if root.account-name != "": VerticalLayout {
+                                spacing: 0px;
+                                Rectangle {
+                                    height: 64px;
+                                    border-radius: 12px;
+                                    background: Theme.card-soft;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    Rectangle {
+                                        x: 14px;
+                                        y: 14px;
+                                        width: 36px;
+                                        height: 36px;
+                                        border-radius: 18px;
+                                        background: Theme.accent-soft;
+                                        Glyph {
+                                            x: 10px;
+                                            y: 10px;
+                                            width: 16px;
+                                            height: 16px;
+                                            commands: Icons.user;
+                                            tint: Theme.accent;
+                                            weight: 1.7px;
+                                        }
+                                    }
+                                    Text {
+                                        x: 62px;
+                                        y: 12px;
+                                        width: parent.width - 78px;
+                                        height: 22px;
+                                        text: root.account-name;
+                                        font-size: Theme.font-body;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        x: 62px;
+                                        y: 33px;
+                                        width: parent.width - 78px;
+                                        height: 18px;
+                                        text: "已登录 · 恢复码可在忘记密码时重置账号";
+                                        font-size: Theme.font-caption;
+                                        color: Theme.muted;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+                                Rectangle { height: 18px; }
+                                Divider {}
+                                Rectangle { height: 18px; }
+                                Text {
+                                    text: "恢复码";
+                                    font-size: Theme.font-section;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    height: 22px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: "仅在生成时显示一次，请复制后妥善保存。";
+                                    font-size: Theme.font-caption;
+                                    color: Theme.muted;
+                                    height: 18px;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle { height: 12px; }
+                                VerticalLayout {
+                                    height: 64px;
+                                    spacing: 6px;
+                                    Text { text: "当前密码"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 18px; }
+                                    current-password := TextField {
+                                        placeholder: "输入当前密码以生成恢复码";
+                                        password: true;
+                                        enabled: !root.busy;
+                                    }
+                                }
+                                Rectangle { height: 10px; }
+                                HorizontalLayout {
+                                    height: 40px;
+                                    spacing: Theme.space-2;
+                                    AppButton {
+                                        text: "生成新恢复码";
+                                        horizontal-stretch: 1;
+                                        enabled: !root.busy;
+                                        clicked => {
+                                            root.generate-recovery(current-password.text);
+                                            current-password.text = "";
+                                        }
+                                    }
+                                    AppButton {
+                                        text: "复制恢复码";
+                                        primary: true;
+                                        horizontal-stretch: 1;
+                                        enabled: root.recovery-ready;
+                                        clicked => { root.copy-recovery(); }
+                                    }
+                                }
+                                Rectangle { height: 12px; }
+                                Text {
+                                    text: root.recovery-ready ? "恢复码已生成，请立即复制并妥善保存。" : "生成新恢复码后，旧恢复码将立即失效。";
+                                    font-size: Theme.font-caption;
+                                    color: root.recovery-ready ? Theme.success : Theme.muted;
+                                    height: 18px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Rectangle { vertical-stretch: 1; }
+                                AppButton {
+                                    height: 42px;
+                                    text: "退出账号";
+                                    danger: true;
+                                    horizontal-stretch: 1;
+                                    enabled: !root.busy;
+                                    clicked => { root.logout(); }
+                                }
+                            }
+
+                        }
+                    }
                 }
                 IconButton {
                     x: parent.width - 44px;
@@ -3960,26 +4223,28 @@ export component MainWindow inherits Window {
     }
 
     // ---------------- 设备详情 ----------------
-    if root.device-open: Rectangle {
+    Rectangle {
+        visible: root.device-fade > 0.001;
+        opacity: root.device-fade;
         width: root.width;
         height: root.height;
         background: Theme.overlay;
         TouchArea { }
         Card {
-            width: 420px;
-            height: 300px;
+            width: Math.min(420px, root.width - 32px);
+            height: Math.min(300px, root.height - 32px);
             x: (root.width - self.width) / 2;
-            y: (root.height - self.height) / 2;
+            y: (root.height - self.height) / 2 + (1 - root.device-fade) * 10px;
             VerticalLayout {
                 padding: 22px;
                 spacing: 10px;
                 HorizontalLayout {
                     height: 28px;
-                    spacing: 8px;
+                    spacing: Theme.space-2;
                     padding-right: 34px;
                     Text {
                         text: "设备详情";
-                        font-size: 19px;
+                        font-size: Theme.font-dialog;
                         font-weight: 600;
                         color: Theme.text;
                         vertical-alignment: center;
@@ -3989,7 +4254,7 @@ export component MainWindow inherits Window {
                 }
                 Text {
                     text: root.device-name;
-                    font-size: 16.5px;
+                    font-size: Theme.font-section;
                     font-weight: 600;
                     color: Theme.text;
                     height: 22px;
@@ -3998,15 +4263,15 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     height: 18px;
                     spacing: 6px;
-                    StatusDot { y: 5px; tone: root.device-online ? Theme.success : #b6c1ce; }
+                    StatusDot { y: 5px; tone: root.device-online ? Theme.success : Theme.placeholder; }
                     Text {
                         text: root.device-online ? "在线 · 可以发起远程控制或文件传输" : "离线 · 设备上线后可连接";
-                        font-size: 13px;
+                        font-size: Theme.font-caption;
                         color: root.device-online ? Theme.success : Theme.muted;
                         vertical-alignment: center;
                     }
                 }
-                Text { text: "设备名称"; font-size: 13px; color: Theme.text-secondary; height: 16px; }
+                Text { text: "设备名称"; font-size: Theme.font-caption; color: Theme.text-secondary; height: 16px; }
                 TextField {
                     placeholder: "输入新的设备名称";
                     text <=> root.device-name;
@@ -4014,7 +4279,7 @@ export component MainWindow inherits Window {
                 }
                 HorizontalLayout {
                     height: 36px;
-                    spacing: 8px;
+                    spacing: Theme.space-2;
                     AppButton {
                         text: "重命名";
                         primary: true;
@@ -4042,7 +4307,7 @@ export component MainWindow inherits Window {
                 }
                 if !root.device-local: Text {
                     text: root.device-confirm-remove ? "再次点击将解除绑定，该设备需要重新授权才能连接。" : "解除绑定后，该设备需要重新授权才能连接。";
-                    font-size: 13px;
+                    font-size: Theme.font-caption;
                     color: root.device-confirm-remove ? Theme.danger : Theme.muted;
                     height: 16px;
                     overflow: elide;
@@ -4059,16 +4324,18 @@ export component MainWindow inherits Window {
     }
 
     // ---------------- 删除确认 ----------------
-    if root.delete-open: Rectangle {
+    Rectangle {
+        visible: root.delete-fade > 0.001;
+        opacity: root.delete-fade;
         width: root.width;
         height: root.height;
         background: Theme.overlay;
         TouchArea { }
         Card {
-            width: 440px;
-            height: 220px;
+            width: Math.min(440px, root.width - 32px);
+            height: Math.min(220px, root.height - 32px);
             x: (root.width - self.width) / 2;
-            y: (root.height - self.height) / 2;
+            y: (root.height - self.height) / 2 + (1 - root.delete-fade) * 10px;
             VerticalLayout {
                 padding: 22px;
                 spacing: 10px;
@@ -4078,7 +4345,7 @@ export component MainWindow inherits Window {
                     IconBadge { size: 34px; icon: Icons.trash; tint: Theme.danger; tone: Theme.danger-soft; }
                     Text {
                         text: "永久删除远程文件？";
-                        font-size: 18px;
+                        font-size: Theme.font-title;
                         font-weight: 600;
                         color: Theme.text;
                         vertical-alignment: center;
@@ -4086,7 +4353,7 @@ export component MainWindow inherits Window {
                 }
                 Text {
                     text: root.delete-target;
-                    font-size: 13px;
+                    font-size: Theme.font-caption;
                     color: Theme.text-secondary;
                     height: 34px;
                     wrap: word-wrap;
@@ -4094,14 +4361,14 @@ export component MainWindow inherits Window {
                 }
                 Text {
                     text: "目录会连同其中的内容一起删除，操作无法撤销。";
-                    font-size: 13px;
+                    font-size: Theme.font-caption;
                     color: Theme.muted;
                     height: 16px;
                 }
                 Rectangle { vertical-stretch: 1; background: transparent; }
                 HorizontalLayout {
                     height: 36px;
-                    spacing: 8px;
+                    spacing: Theme.space-2;
                     AppButton {
                         text: "取消";
                         horizontal-stretch: 1;
