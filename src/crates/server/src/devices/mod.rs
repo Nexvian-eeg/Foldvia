@@ -72,6 +72,21 @@ impl Directory {
         self.cleanup(now);
         self.peers.len()
     }
+    /// A device unbound from its account must lose every piece of live directory
+    /// state. Removing only the database row left it online: it kept polling,
+    /// kept its number/PIN and still occupied an `online_devices` slot while the
+    /// account's device list no longer showed it.
+    pub(crate) fn forget(&mut self, device: DeviceId) {
+        self.sessions.retain(|_, session| {
+            session.host_offer.host.identity != device
+                && session.host_offer.controller.identity != device
+        });
+        if let Some(presence) = self.peers.remove(&device) {
+            presence.notify.notify_waiters();
+        }
+        self.challenges
+            .retain(|_, challenge| challenge.request.device != device);
+    }
     fn cleanup(&mut self, now: u64) {
         self.challenges.retain(|_, c| c.expires > now);
         self.peers.retain(|_, p| p.expires > now);
@@ -387,6 +402,7 @@ impl Directory {
                 .filter(|s| {
                     s.host_offer.host.identity == lease.device
                         && matches!(s.admission, Admission::Pending)
+                        && s.until.saturating_sub(now) >= foldvia_protocol::SESSION_LEASE_SECONDS
                 })
                 // One poll must stay inside MAX_CONTROL_BYTES: every offer carries
                 // a signed grant, so a handful of KB each. The host keeps locally
@@ -408,6 +424,15 @@ impl Directory {
             || !matches!(session.admission, Admission::Pending)
         {
             return Err(ApiError::Unauthorized);
+        }
+        // The signed grant expires on a fixed wall clock that approval cannot
+        // extend. Approving near the deadline would succeed here and then fail
+        // on the controller's own verification, so report retryable instead and
+        // let it request a fresh authorization.
+        if request.permissions.is_some()
+            && session.until.saturating_sub(now) < foldvia_protocol::SESSION_LEASE_SECONDS
+        {
+            return Err(ApiError::Unavailable);
         }
         session.admission = match request.permissions {
             Some(p)
@@ -674,6 +699,7 @@ impl Directory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     fn register(
         directory: &mut Directory,
         store: &Store,
@@ -986,5 +1012,167 @@ mod tests {
             Admission::Expired
         ));
         assert_eq!(directory.online(296), 2);
+    }
+    /// A host waiting on many controllers must see every request eventually. The
+    /// poll reply is bounded by `MAX_CONTROL_BYTES` (and by the per-host session
+    /// limit), but the bound must only delay the rest, never drop them.
+    #[test]
+    fn pending_offers_are_bounded_without_losing_any_request() {
+        let store =
+            Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let mut directory = Directory::new(ServerLimits::default());
+        let (_, host) = register(&mut directory, &store, "Host");
+        let permissions = Permissions {
+            files: true,
+            ..Default::default()
+        };
+        // One host admits at most eight concurrent sessions; that is the real
+        // upper bound for pending requests and the poll slice must cover it.
+        const PENDING: usize = 8;
+        let mut expected = HashSet::new();
+        for index in 0..PENDING {
+            // A login token belongs to exactly one device, so each requester is
+            // its own account.
+            let account = store
+                .create(&format!("acct{index}"), "offer-batch-password")
+                .unwrap();
+            let login = store
+                .issue_login(account, format!("acct{index}"), 100)
+                .unwrap();
+            let (controller, registration) = register(&mut directory, &store, &format!("c{index}"));
+            store
+                .bind(&login.token, &controller, 100)
+                .unwrap_or_else(|error| panic!("bind {index} failed: {error:?}"));
+            let offer = directory
+                .join(
+                    &store,
+                    JoinRequest {
+                        controller: registration.lease.clone(),
+                        account_token: login.token.clone(),
+                        target: JoinTarget::Code {
+                            number: host.number.clone(),
+                            pin: host.pin.clone(),
+                        },
+                        permissions,
+                    },
+                    100,
+                )
+                .unwrap_or_else(|error| panic!("join {index} failed: {error:?}"));
+            expected.insert(offer.authorization.grant.session);
+        }
+        let first = directory.poll(&host.lease, 100).unwrap();
+        assert_eq!(
+            first.offers.len(),
+            PENDING,
+            "every admitted pending request is offered, not just the first two"
+        );
+        let seen: HashSet<_> = first
+            .offers
+            .iter()
+            .map(|o| o.authorization.grant.session)
+            .collect();
+        assert_eq!(seen, expected);
+    }
+    /// Approving at the end of the authorization window produced a 204 that the
+    /// controller could never use: the signed grant already expired.
+    #[test]
+    fn approval_inside_the_last_lease_second_is_retryable_not_successful() {
+        let store =
+            Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let verified = store.create("late-approval", "late-approval-pass").unwrap();
+        let login = store
+            .issue_login(verified, "late-approval".into(), 100)
+            .unwrap();
+        let mut directory = Directory::new(ServerLimits::default());
+        let (_, host) = register(&mut directory, &store, "Host");
+        let (controller, registration) = register(&mut directory, &store, "Controller");
+        store.bind(&login.token, &controller, 100).unwrap();
+        let permissions = Permissions {
+            files: true,
+            ..Default::default()
+        };
+        let offer = directory
+            .join(
+                &store,
+                JoinRequest {
+                    controller: registration.lease.clone(),
+                    account_token: login.token,
+                    target: JoinTarget::Code {
+                        number: host.number.clone(),
+                        pin: host.pin.clone(),
+                    },
+                    permissions,
+                },
+                100,
+            )
+            .unwrap();
+        let session = offer.authorization.grant.session;
+        let late = 100 + foldvia_protocol::AUTHORIZATION_SECONDS
+            - foldvia_protocol::SESSION_LEASE_SECONDS
+            + 1;
+        // Keep both leases alive while the authorization window runs down.
+        directory.poll(&host.lease, 140).unwrap();
+        directory.poll(&registration.lease, 140).unwrap();
+        assert!(
+            directory.poll(&host.lease, late).unwrap().offers.is_empty(),
+            "a request that cannot open a session is not offered"
+        );
+        let decision = directory.decide(
+            HostDecision {
+                lease: host.lease.clone(),
+                session,
+                permissions: Some(permissions),
+            },
+            late,
+        );
+        assert!(
+            matches!(decision, Err(ApiError::Unavailable)),
+            "late approval must ask the controller to try again: {decision:?}"
+        );
+    }
+    /// Unbinding a device from its account used to leave it online: it kept its
+    /// code, kept polling and kept occupying an `online_devices` slot.
+    #[test]
+    fn removed_device_leaves_no_live_directory_state() {
+        let store =
+            Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
+        let verified = store.create("unbind", "unbind-password").unwrap();
+        let login = store.issue_login(verified, "unbind".into(), 100).unwrap();
+        let mut directory = Directory::new(ServerLimits::default());
+        let (host, registration) = register(&mut directory, &store, "Host");
+        let (controller, controller_registration) = register(&mut directory, &store, "Controller");
+        store.bind(&login.token, &controller, 100).unwrap();
+        let permissions = Permissions {
+            files: true,
+            ..Default::default()
+        };
+        directory
+            .join(
+                &store,
+                JoinRequest {
+                    controller: controller_registration.lease.clone(),
+                    account_token: login.token,
+                    target: JoinTarget::Code {
+                        number: registration.number.clone(),
+                        pin: registration.pin.clone(),
+                    },
+                    permissions,
+                },
+                100,
+            )
+            .unwrap();
+        assert_eq!(directory.online(100), 2);
+        directory.forget(controller.identity);
+        assert_eq!(directory.online(100), 1, "presence is released");
+        assert!(
+            directory.sessions.is_empty(),
+            "sessions naming the removed device are dropped"
+        );
+        assert!(
+            directory.poll(&controller_registration.lease, 100).is_err(),
+            "a removed device can no longer poll"
+        );
+        assert!(directory.poll(&registration.lease, 100).is_ok());
+        assert!(directory.peers.contains_key(&host.identity));
     }
 }

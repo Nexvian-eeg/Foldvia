@@ -295,7 +295,12 @@ async fn run(
             _=tick.tick()=>{
                 let now=Instant::now();round=round.wrapping_add(1);
                 live.retain(|_,last|now.duration_since(*last)<DEAD);
-                if let Some((address,route))=candidates.iter().find(|(address,_)|live.contains_key(address) && retired.get(address).is_none_or(|(until,_)|*until<=now)) && primary!=Some(*address) {tracing::debug!(?route,"authorized path changed");link.select_path(*address)?;primary=Some(*address);state.send_modify(|current|{current.0 = *route;current.1=current.1.wrapping_add(1);});
+                if let Some((address,route))=candidates.iter().find(|(address,_)|live.contains_key(address) && retired.get(address).is_none_or(|(until,_)|*until<=now)) && primary!=Some(*address) {tracing::debug!(?route,"authorized path changed");link.select_path(*address)?;primary=Some(*address);
+                    // A path that carries traffic again has paid its penalty: without
+                    // this the backoff counter only ever grew, so after a few jitters a
+                    // recovered direct path stayed demoted to the relay for up to 64s.
+                    retired.remove(address);
+                    state.send_modify(|current|{current.0 = *route;current.1=current.1.wrapping_add(1);});
                 }
                 for(address,route)in &candidates{
                     if *route!=Route::Relay && !live.contains_key(address) && round%8!=1{continue}

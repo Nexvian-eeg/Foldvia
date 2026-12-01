@@ -83,3 +83,36 @@
 - 视频/音频未使用 `captured_us` 做统一呈现时钟：A/V 同步需要改造呈现器，属于较大改动。
 - 设置页文本框在其它设置保存时可能被快照覆盖：需要“编辑中”脏标记，涉及每个输入控件的生命周期。
 - 服务端 `cleanup()` 在每个请求里做全表扫描、`/device/challenge` 无按来源限速：属于服务端容量与抗压专题。
+
+## 六、第二轮收敛（2026-12-02）
+
+### 1. `core/src/video/runtime.rs` 复核
+
+第一轮我误用 `git checkout` 覆盖了该文件未提交的改动，原始字节不可恢复：`git stash list` 为空，`git fsck --unreachable` 的 210 个不可达对象里没有包含 `AllowAudio` 的版本，VS Code 本地历史也没有该文件记录。因此改为重建 + 语义核对：
+
+- 重建依据：`video/mod.rs` 的 `Command` 枚举、`audio.rs` 的 `request/authorize/deny/revoke/set_muted` 接口、`video/mod.rs` 测试清单对“会话内声音命令”的期望，以及当时的 14 项修复计划文档。
+- 逐条对照：`RequestAudio` 只在观看端、`Streaming` 且未启用时发起；`AllowAudio` 只在受控端 `Streaming` 时授权；`DenyAudio`/`RevokeAudio` 只允许受控端；`SetAudioMuted` 仅观看端生效；命令失败只写状态、不结束会话。
+- 结论：重建后编译无死代码告警（`audio.rs` 的 `enabled/request/authorize/deny/revoke/set_muted` 全部重新被使用），行为与 `audio.rs` 状态机一致；新增 `audio.rs` 单测固定这五条命令的状态迁移。
+- 仍未证明：无法与丢失的原始实现做逐行 diff，只能保证“语义等价于调用方与测试契约”，不宣称“已完整恢复”。
+
+### 2. 新增修复
+
+| 缺陷 | 根因 | 修复 | 验证 |
+| --- | --- | --- | --- |
+| 账户解绑后设备仍然在线：继续 poll、继续占 `online_devices` 名额、旧号码与 PIN 仍可用 | 只删数据库，未清理在线目录 | 新增 `Directory::forget`，在同一把锁里清理 presence、相关会话与 challenge | `removed_device_leaves_no_live_directory_state` |
+| 主机最多只看到 2 条待确认授权 | `poll` 的 `.take(2)` | 改为按 `MAX_CONTROL_BYTES` 推导的上限；核心不再按“本轮缺席即失效”丢弃 | `pending_offers_are_bounded_without_losing_any_request` |
+| 授权窗口末尾点“允许”返回 204，但会话永远建不起来 | 签名授权 `expires_at` 不可延长，`decide`/`poll` 都不判剩余时间 | 剩余不足一个会话租约时 `poll` 不再展示、`decide` 返回 503（可重试） | `approval_inside_the_last_lease_second_is_retryable_not_successful` |
+| 对方正常结束会话时，本端可能收到“身份失败”并放弃重连 | 中继监督把 `Admission::Expired/Denied` 归类成认证错误 | 区分“注册代次失效（可重试）”与“会话已结束（正常关闭）”，关闭码按结果分类 | 代码审查 + 既有中继关闭用例回归 |
+| 直连路径抖动几次后被长期降级到中继 | `retired` 失败计数只增不减，成功选中时不清零 | 选中即清零退避 | 代码审查（单行逻辑，无独立夹具） |
+| 登录弹窗里带图标的链接文字被省略号截断 | 上一轮居中修复把可用宽度算少 8px | 每侧留 8px、图标 23px 后仍保留完整标题宽度 | 真实客户端截图复查 |
+| 设备页/文件页空状态是占满整页的大卡片 | `HintCard` 默认 `vertical-stretch: 1` | 空状态高度由内容决定，剩余空间用空白占位 | 真实客户端截图复查 |
+
+### 3. 真实 Release 端到端与性能
+
+- 用例：`wgc_hardware_video_through_current_server_relay`（真实 WGC 采集、硬件 H.264、真实 QUIC + 独立加密 UDP、真实中继服务器），4 次运行全部通过。
+- 数据与同机对比见[硬件中继基准](benchmarks/hardware-relay-2026-12-02.json)：本轮首帧到 20 帧呈现 **2001–2011 ms（波动 10 ms）**；同一台机器上修复前提交 d91b9d0 为 **3012 ms**；历史 2026-11-29 报告为 1001 ms（不同机器状态，不可直接比较）。
+- 结论：本轮没有引入首帧退化；历史 1.0 s 在当前环境下两个版本都复现不出来，需在空闲机器上重做基线后才能作为目标值。
+
+### 4. 界面实机验收
+
+用真实 Release 客户端逐页驱动并截图（首页、设备、文件、设置五个分页、账号弹窗），并断言功能链路：画质芯片点击后 `settings.json` 的 `video` 与 `video_preset` 真实改变（`Clear / 2560x1440@60 / 16 Mbps`），设置开关往返持久化。发现的文字截断与大卡片问题已修复并复查。

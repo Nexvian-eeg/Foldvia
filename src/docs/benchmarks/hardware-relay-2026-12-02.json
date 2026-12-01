@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-02",
+  "scope": "own animated GDI fixture captured by production WGC; authenticated QUIC + independently encrypted native UDP on loopback",
+  "route": "initial Relay, adaptive upgrade to Lan during the run",
+  "requested_video_profile": { "bitrate": 8000000, "fps": 60, "max_width": 1920, "max_height": 1080 },
+  "command": "cargo test -p foldvia-server --release --locked --test video_session wgc_hardware_video_through_current_server_relay -- --ignored --nocapture --test-threads=1",
+  "environment": "developer workstation, interactive unlocked desktop, 150% display scaling, machine otherwise busy with builds; single sample per run, not a quiet-room benchmark",
+  "current_tree_runs": [
+    { "startup_to_20_presentations_ms": 2010.98, "input_click_p50_us": 10599, "input_click_p95_us": 16224, "file_roundtrip_bytes": 4194450, "file_roundtrip_ms": 8636.61, "presented": 935, "generations": 6 },
+    { "startup_to_20_presentations_ms": 2011.05, "input_click_p95_us": 11312, "file_roundtrip_ms": 10281.07 },
+    { "startup_to_20_presentations_ms": 2001.22, "input_click_p95_us": 14988, "file_roundtrip_ms": 8919.33 },
+    { "startup_to_20_presentations_ms": 2011.02, "input_click_p50_us": 15094, "input_click_p95_us": 37783, "file_roundtrip_ms": 13881.87, "generations": 5 }
+  ],
+  "current_tree_summary": {
+    "startup_median_ms": 2011.0,
+    "startup_spread_ms": 10.0,
+    "input_p95_range_us": [11312, 37783],
+    "file_roundtrip_range_ms": [8636.61, 13881.87],
+    "result": "all runs passed"
+  },
+  "pre_fix_commit_comparison": {
+    "commit": "d91b9d0 (before this round's fixes)",
+    "measured_at": "2026-12-02 00:52 local, same machine and test binary lineage",
+    "startup_to_20_presentations_ms": 3012.23,
+    "result": "passed",
+    "note": "same test, same route, same fixture; only the working tree differs"
+  },
+  "historical_report": {
+    "file": "docs/benchmarks/relay-hardware-current.json",
+    "date": "2026-11-29",
+    "startup_to_20_presentations_ms": 1001.03,
+    "input_click_p95_us": 16237,
+    "file_and_duplex_text_ms": 7257.74,
+    "comparability": "not directly comparable: different day, different machine state, and that report measured a route that stayed Relay-only"
+  },
+  "conclusions": [
+    "Startup is stable on the current tree (2001-2011 ms across four runs, spread 10 ms), so the number is a measurement and not noise.",
+    "The pre-fix commit measured today is slower (3012 ms) than the current tree, so this round did not introduce a first-frame regression.",
+    "The 1001 ms figure from 2026-11-29 could not be reproduced under today's conditions by either tree; treat it as a historical record of a quieter environment, not as a target.",
+    "Input latency and file throughput vary by 1.6x between runs on a machine that is compiling in the background; only run-to-run comparisons on an idle machine should be used for acceptance."
+  ],
+  "not_measured_here": [
+    "frame interval jitter percentiles over a steady window (available from the raw trace but not summarised)",
+    "PSNR/SSIM against a reference source",
+    "public NAT, multi-monitor, HDR, AV1, audio routes",
+    "long-run (>= 2 h) stability"
+  ],
+  "raw_log": "verification/local/e2e-hardware-relay.log (local only, not committed)"
+}

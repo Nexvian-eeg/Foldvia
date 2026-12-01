@@ -276,10 +276,11 @@ component AppButton inherits Rectangle {
     animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     animate border-color { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     // 图标与文字作为一个整体水平居中：否则带图标的按钮文字中心会整体右移半个图标宽度。
+    // 每侧留 8px，图标占 23px，剩余宽度必须够放完整标题，否则文字会被省略号截断。
     property <length> content-width: root.icon == ""
         ? self.width
-        : (label.preferred-width + 23px > self.width - 24px
-            ? self.width - 24px
+        : (label.preferred-width + 23px > self.width - 16px
+            ? self.width - 16px
             : label.preferred-width + 23px);
     property <length> content-x: root.icon == "" ? 0px : (self.width - self.content-width) / 2;
     Glyph {
@@ -719,6 +720,7 @@ component SettingsHeadingBar inherits Rectangle {
 }
 
 /// 设备区域的统一空状态/登录提示，设备页与文件传输页共用。
+/// 高度由内容决定，不拉伸占满整页，避免大块空白卡片。
 component HintCard inherits Card {
     in property <string> icon: Icons.user;
     in property <string> title;
@@ -726,7 +728,9 @@ component HintCard inherits Card {
     in property <string> action: "登录账号";
     callback action-clicked;
     horizontal-stretch: 1;
+    vertical-stretch: 0;
     min-height: 196px;
+    max-height: 260px;
     VerticalLayout {
         padding: 30px;
         spacing: Theme.space-3;
@@ -1891,7 +1895,9 @@ export component MainWindow inherits Window {
                             action: "登录账号";
                             action-clicked => { root.open-account(); }
                         }
+                        if root.account-name == "": Rectangle { vertical-stretch: 1; background: transparent; }
                         if root.account-name != "" && root.devices.length == 0: HorizontalLayout {
+                            vertical-stretch: 0;
                             horizontal-stretch: 1;
                             HintCard {
                                 icon: Icons.monitor;
@@ -1900,6 +1906,7 @@ export component MainWindow inherits Window {
                                 action: "";
                             }
                         }
+                        if root.account-name != "" && root.devices.length == 0: Rectangle { vertical-stretch: 1; background: transparent; }
                         if root.devices.length > 0: ListView {
                             vertical-stretch: 1;
                             horizontal-stretch: 1;
@@ -2071,7 +2078,9 @@ export component MainWindow inherits Window {
                                 action: "登录账号";
                                 action-clicked => { root.open-account(); }
                             }
+                            if root.account-name == "": Rectangle { vertical-stretch: 1; background: transparent; }
                             if root.account-name != "" && root.devices.length == 0: HorizontalLayout {
+                                vertical-stretch: 0;
                                 horizontal-stretch: 1;
                                 HintCard {
                                     icon: Icons.monitor;
@@ -2080,6 +2089,7 @@ export component MainWindow inherits Window {
                                     action: "";
                                 }
                             }
+                            if root.account-name != "" && root.devices.length == 0: Rectangle { vertical-stretch: 1; background: transparent; }
                             if root.account-name != "" && root.devices.length > 0: HorizontalLayout {
                                 height: 66px;
                                 spacing: 6px;

@@ -37,20 +37,42 @@ if ($Offline) { $cargoArgs += @('--offline', '--locked') }
 $script:failed = @()
 function Step([string]$name, [scriptblock]$body) {
     Write-Output "== $name"
-    $log = Join-Path $LogDir ($name.ToLower() -replace '[^a-z0-9]+', '-') + '.log'
+    $slug = $name.ToLower() -replace '[^a-z0-9]+', '-'
+    $log = Join-Path $LogDir "$slug.log"
     $started = Get-Date
+    # Native tools write progress and warnings to stderr. With
+    # $ErrorActionPreference = 'Stop' (set above) Windows PowerShell turns those
+    # lines into terminating errors, so a successful cargo run would look like a
+    # gate failure. Native steps are judged by their exit code instead.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
-        & $body 2>&1 | Tee-Object -FilePath $log | Select-Object -Last 12
-        if ($LASTEXITCODE -ne 0) { throw "exit code $LASTEXITCODE" }
-        Write-Output ("   ok ({0:N1}s) -> {1}" -f ((Get-Date) - $started).TotalSeconds, $log)
-    } catch {
-        $script:failed += $name
-        Write-Output ("   FAILED: {0}  -> {1}" -f $_.Exception.Message, $log)
+        & $body *>&1 | Tee-Object -FilePath $log | Select-Object -Last 12
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
     }
+    if ($code -ne 0) {
+        $script:failed += $name
+        Write-Output ("   FAILED: exit code {0} -> {1}" -f $code, $log)
+        return
+    }
+    Write-Output ("   ok ({0:N1}s) -> {1}" -f ((Get-Date) - $started).TotalSeconds, $log)
 }
 
 $toolchain = $env:RUSTUP_TOOLCHAIN
 if (-not $toolchain) { $env:RUSTUP_TOOLCHAIN = '1.100.0-x86_64-pc-windows-gnu' }
+# A fresh shell may not have the Rust shims on PATH; find the per-user install.
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    $cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
+    if (Test-Path (Join-Path $cargoBin 'cargo.exe')) {
+        $env:PATH = "$cargoBin;$env:PATH"
+    }
+}
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+    Write-Output 'GATE: FAIL (cargo not found; install Rust or add %USERPROFILE%\.cargo\bin to PATH)'
+    exit 1
+}
 
 Step 'architecture' { python tools/check_architecture.py }
 Step 'format' { cargo fmt --all -- --check }
@@ -66,7 +88,9 @@ elseif ($Tier -eq 'unit') {
 if ($Tier -in @('ui', 'full') -and -not $SkipUi) {
     Step 'release-build' { cargo build --workspace --release @cargoArgs }
     Step 'ui-smoke' {
-        pwsh -NoProfile -File tools/ui_smoke.ps1 -Out (Join-Path $LogDir 'ui')
+        # Windows PowerShell 5.1 has no `pwsh`; use whichever host is running.
+        $hostExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+        & $hostExe -NoProfile -ExecutionPolicy Bypass -File tools/ui_smoke.ps1 -Out (Join-Path $LogDir 'ui')
         if ($LASTEXITCODE -eq 2) {
             Write-Output 'UI smoke skipped: no interactive desktop in this session.'
             $global:LASTEXITCODE = 0

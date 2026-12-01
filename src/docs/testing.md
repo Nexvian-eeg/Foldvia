@@ -23,10 +23,11 @@
 
 ```powershell
 # 在 src/ 下运行；默认使用本机 GNU 工具链（见 rust-toolchain.toml 与 AGENTS.md）
-pwsh -File tools/gate.ps1 -Tier standard -Offline
+# PowerShell 7 用 pwsh，Windows PowerShell 5.1 用 powershell，二者脚本相同（已适配）
+powershell -File tools\gate.ps1 -Tier standard -Offline
 
 # 只跑客户端界面冒烟（需要未锁屏的交互式桌面）
-pwsh -File tools/ui_smoke.ps1 -Out verification/local/ui
+powershell -File tools\ui_smoke.ps1 -Out verification\local\ui
 ```
 
 `-Tier full` 中的 `#[ignore]` 用例会按顺序单独运行，日志写入 `verification/local/`。失败就是失败，不允许用“环境问题”跳过；确实缺少硬件时保留日志并在报告中标注。

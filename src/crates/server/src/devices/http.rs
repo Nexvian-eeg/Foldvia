@@ -362,7 +362,13 @@ async fn remove(
             [r.device.0.as_slice()],
         )
         .map_err(internal)?;
-        tx.commit().map_err(internal)
+        tx.commit().map_err(internal)?;
+        // Take the device out of the live directory in the same step as the
+        // database row; otherwise it stays online, keeps its code and keeps
+        // polling while the account no longer lists it.
+        let mut directory = s.directory.lock().map_err(|_| ApiError::Internal)?;
+        directory.forget(r.device);
+        Ok(())
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)

@@ -99,7 +99,7 @@
 
 ```powershell
 # fast / unit / standard / ui / full，按改动范围选择
-pwsh -File tools/gate.ps1 -Tier standard -Offline
+powershell -File tools\gate.ps1 -Tier standard -Offline
 ```
 
 等价的底层命令（Windows GNU 1.100.0，从 `src` 运行）：

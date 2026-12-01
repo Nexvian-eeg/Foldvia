@@ -39,7 +39,7 @@
 ## 验证与交付
 
 - 根据改动范围和风险选择必要的构建、测试及实际运行验证，避免无意义的重复验证。客户端修改后运行 `src/target/release` 下的实际产物验证效果。
-- 测试分级与命令见 `src/docs/testing.md`：日常改动用 `pwsh -File tools/gate.ps1 -Tier standard -Offline`，涉及客户端界面时加到 `-Tier ui`（会启动真实 Release 客户端做冒烟）。不得通过放宽阈值、删除断言或改夹具让门禁变绿；受环境限制未验证的项目要如实说明。
+- 测试分级与命令见 `src/docs/testing.md`：日常改动用 `powershell -File tools/gate.ps1 -Tier standard -Offline`，涉及客户端界面时加到 `-Tier ui`（会启动真实 Release 客户端做冒烟）。不得通过放宽阈值、删除断言或改夹具让门禁变绿；受环境限制未验证的项目要如实说明。
 - 界面改动遵循 `src/docs/ui-design.md`：颜色、字号、间距、圆角只取 `Theme` 令牌，控件复用现有组件，每个可点控件必须对应真实命令，横向排列的可点元素必须可滚动。
 - 架构、协议及部署发生实质变化时更新相关文档。官方部署以独立部署文档 `/official-deployment.md` 为准，未经授权不得操作生产环境或生产数据。
 - 安全更新检查不得绕过 HTTPS、仓库/平台校验、响应体与文件限制；自动更新只能在用户确认后经 UAC 静默安装，不得静默打断活动会话。

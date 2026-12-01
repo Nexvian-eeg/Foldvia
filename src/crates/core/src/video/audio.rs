@@ -383,7 +383,11 @@ impl Audio {
     }
     pub fn receive(&mut self, bytes: Bytes, now: Instant) -> Result<(), VideoError> {
         if !self.enabled || self.host || bytes.len() <= 4 {
-            return Err("对端发送了未授权的音频。".into());
+            // Media is best-effort: an audio datagram can still be in flight
+            // while the in-session grant is being processed. Ending the desktop
+            // session because one packet arrived early would be a self-inflicted
+            // outage, so an unauthorized or truncated packet is dropped.
+            return Ok(());
         }
         let generation = u32::from_be_bytes(bytes[..4].try_into().unwrap());
         if generation == 0 {
@@ -395,7 +399,8 @@ impl Audio {
             return Ok(());
         }
         if generation != self.generation || !self.active() {
-            return Err("音频尚未协商。".into());
+            // Same race for a newer generation: drop until AudioStart lands.
+            return Ok(());
         }
         let packet = Packet::parse(bytes.slice(4..)).map_err(|e| e.to_string())?;
         self.received = self.received.max(packet.sequence);
@@ -478,6 +483,58 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The session-scoped audio authority is driven through these five calls by
+    /// the video runtime. Pin the state transitions so a rewrite of the runtime
+    /// cannot silently change when audio becomes enabled, muted or revoked.
+    #[test]
+    fn in_session_authority_follows_request_grant_deny_and_revoke() {
+        let (control, mut messages) = mpsc::channel(8);
+        // A viewer that connected without audio may ask for it once.
+        let mut viewer = Audio::new(AudioHub::default(), false, false);
+        assert!(!viewer.enabled());
+        viewer.request(&control).unwrap();
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(VideoControl::AudioRequest)
+        ));
+        viewer.request(&control).unwrap();
+        assert!(
+            messages.try_recv().is_err(),
+            "a duplicate request is not resent"
+        );
+        // Only the in-session grant enables playback; framing never does.
+        viewer.control(VideoControl::AudioGrant).unwrap();
+        assert!(viewer.enabled());
+        viewer.set_muted(true);
+        viewer.set_muted(false);
+        // The host authorizes, then revokes; revoking disables the stream too.
+        let mut host = Audio::new(AudioHub::default(), false, true);
+        host.authorize(&control).unwrap();
+        assert!(host.enabled());
+        assert!(matches!(messages.try_recv(), Ok(VideoControl::AudioGrant)));
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(VideoControl::AudioStart { .. })
+        ));
+        host.revoke(&control).unwrap();
+        assert!(!host.enabled());
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(VideoControl::AudioStop { .. })
+        ));
+        // A denial reaches the viewer without enabling anything.
+        let mut denied = Audio::new(AudioHub::default(), false, false);
+        denied.request(&control).unwrap();
+        let _ = messages.try_recv();
+        denied.control(VideoControl::AudioDenied).unwrap();
+        assert!(!denied.enabled());
+        assert!(
+            denied
+                .receive(Bytes::from_static(&[0u8; 16]), Instant::now())
+                .is_ok(),
+            "unauthorized audio is ignored, never fatal"
+        );
+    }
     #[test]
     fn audio_device_failure_releases_its_budget_and_retry_preserves_authorization() {
         let (control, mut messages) = mpsc::channel(8);

@@ -25,6 +25,12 @@ enum RelayStop {
     Closed,
     RegistrationExpired,
 }
+/// Result of one relay authorization re-check.
+enum RelayDecision {
+    Continue,
+    Registration,
+    Ended,
+}
 enum RelayStream {
     Control,
     Auxiliary,
@@ -311,7 +317,15 @@ impl Runtime {
         let result = self.handle(&connection, handshake).await;
         // A successful relay handoff transfers this connection to its paired worker.
         if !matches!(result, Ok(true)) && connection.close_reason().is_none() {
-            connection.close(0u32.into(), b"network exchange ended");
+            // The close code is the client's retry contract: reporting an
+            // availability failure as an identity failure made the peer treat a
+            // transient server condition as final and drop the whole session.
+            let code = match &result {
+                Err(TransportError::Authentication) => 2u32,
+                Err(_) => foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE,
+                Ok(_) => 0,
+            };
+            connection.close(code.into(), b"network exchange ended");
         }
         result.map(|_| ())
     }
@@ -535,16 +549,26 @@ impl Runtime {
                 },
                 _=tick.tick()=>{
                     let state=self.state.clone();let x=a.credential.clone();let y=b.credential.clone();let permissions=a.permissions;
-                    let approved=tokio::task::spawn_blocking(move||{
-                        let mut d=state.directory.lock().map_err(|_|TransportError::State)?;
-                        let mut current=true;
+                    let decision=tokio::task::spawn_blocking(move||{
+                        let mut d=state.directory.lock().map_err(|_| TransportError::State)?;
+                        let mut registration= false;
                         for credential in [x,y] {match d.admission(&state.store,&credential,unix_time()) {
                             Ok(Admission::Approved(p)) if p==permissions=>{},
-                            Ok(Admission::RegistrationExpired)=>current=false,
+                            // The registration epoch rotated: the session can be
+                            // re-established, so report it as unavailable.
+                            Ok(Admission::RegistrationExpired)=>registration=true,
+                            // The session record is gone (one side finished, the
+                            // lease ran out or the account was unbound): that is a
+                            // normal end, not an identity failure.
+                            Ok(Admission::Expired) | Ok(Admission::Denied)=>return Ok(RelayDecision::Ended),
                             _=>return Err(TransportError::Authentication),
-                        }}Ok(current)
+                        }}Ok(if registration {RelayDecision::Registration} else {RelayDecision::Continue})
                     }).await.map_err(|_|TransportError::State)?;
-                    if !approved? { return Ok(RelayStop::RegistrationExpired); }
+                    match decision? {
+                        RelayDecision::Continue => {}
+                        RelayDecision::Registration => return Ok(RelayStop::RegistrationExpired),
+                        RelayDecision::Ended => return Ok(RelayStop::Closed),
+                    }
                 }
             }}
         }.await;
