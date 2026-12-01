@@ -13,6 +13,8 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Notify;
 
 const LEASE_SECONDS: u64 = 45;
+/// Host queue slice per poll; keeps the response well under `MAX_CONTROL_BYTES`.
+const POLL_OFFERS: usize = 16;
 struct PendingChallenge {
     request: ChallengeRequest,
     expires: u64,
@@ -386,7 +388,11 @@ impl Directory {
                     s.host_offer.host.identity == lease.device
                         && matches!(s.admission, Admission::Pending)
                 })
-                .take(2)
+                // One poll must stay inside MAX_CONTROL_BYTES: every offer carries
+                // a signed grant, so a handful of KB each. The host keeps locally
+                // queued requests across polls, so this bound only delays the rest
+                // instead of losing them.
+                .take(POLL_OFFERS)
                 .map(|s| s.host_offer.clone())
                 .collect(),
         })

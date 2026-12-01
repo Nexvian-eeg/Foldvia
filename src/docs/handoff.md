@@ -60,10 +60,10 @@
 
 ## 软件更新与发布
 
-- `core/update.rs` 是更新版本比较、更新源选择、Release 校验、下载、SHA-256 校验与取消的唯一所有者；UI 只渲染 `UpdateView` 并提交意图，平台层只负责打开链接和定位下载文件。
+- `core/update.rs` 是更新版本比较、更新源选择、Release 校验、下载、SHA-256/Ed25519 校验与取消的唯一所有者；UI 只渲染 `UpdateView` 并提交意图，平台层负责打开链接、定位下载文件、持有更新互斥量与启动安装包。
 - 更新源定义集中在同一模块：自动、GitHub 官方、GH-Proxy；加速源只代理公开版本元数据与正式发布文件。
-- 当前只下载并校验，不自动安装；下载目录为数据目录下的 `updates/<version>/`。
-- 版本 Tag 触发 `.github/workflows/release.yml`，与日常 CI 分离；发布 `Foldvia-windows-x64.zip`、`Foldvia-server-windows-x64.zip`、`Foldvia-server-linux-x64.tar.gz` 与 `SHA256SUMS.txt`。
+- 自动更新使用签名安装包：后台检查并下载，确认后经 UAC 静默覆盖安装并以普通用户重启；下载目录为数据目录下的 `updates/<version>/`，`pending.json` 用于检测安装结果。
+- 版本 Tag 触发 `.github/workflows/release.yml`，与日常 CI 分离；发布安装包与 Ed25519 签名、`Foldvia-windows-x64.zip`、`Foldvia-server-windows-x64.zip`、`Foldvia-server-linux-x64.tar.gz` 与 `SHA256SUMS.txt`。
 - 详细设计与安全边界见[软件更新](updates.md)，发布与回滚见[发布流程](release.md)。
 
 ## 公开仓库历史
@@ -95,7 +95,14 @@
 
 ## 验证方式
 
-普通门禁（Windows GNU 1.100.0，从 `src` 运行）：
+分级门禁与测量口径见[测试与质量门禁](testing.md)；日常只需一条命令：
+
+```powershell
+# fast / unit / standard / ui / full，按改动范围选择
+pwsh -File tools/gate.ps1 -Tier standard -Offline
+```
+
+等价的底层命令（Windows GNU 1.100.0，从 `src` 运行）：
 
 ```powershell
 python tools/check_architecture.py
@@ -104,6 +111,8 @@ cargo clippy --workspace --all-targets --release --offline --locked -- -D warnin
 cargo test --workspace --release --offline --locked -- --test-threads=1
 # 更新模块：来源、版本比较、无 Release、回退、摘要、取消
 cargo test -p foldvia-core --release --offline --locked --lib update::tests -- --test-threads=1
+# 真实客户端界面（需要未锁屏桌面）
+pwsh -File tools/ui_smoke.ps1
 ```
 
 实时 socket/定时检查并行运行会互相抢占前台与计时资源；普通回归使用 Release 且串行执行。Debug 或并行运行只用于快速编译检查，不作为网络/会话时序结论。CI 对应步骤同为 Release 串行；日常推送只运行普通门禁与 Release 构建，整形网络、容量和性能矩阵在手动或每周计划任务中运行。

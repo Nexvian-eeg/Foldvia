@@ -1,6 +1,7 @@
 dist/
 .tmp/
 .screenshots/
+.trae/
 target/
 **/target/
 *.sqlite3
@@ -10,6 +11,8 @@ target/
 *.pem
 *.p12
 *.pfx
+# Release signing seed must never be committed.
+update-signing-key*.hex
 .env
 .env.*
 .idea/

@@ -28,7 +28,8 @@ pub struct Consent {
     pub session: SessionId,
     pub peer: DeviceDescriptor,
     pub permissions: Permissions,
-    pub decision: oneshot::Sender<bool>,
+    /// None rejects; Some carries the per-session permissions the host granted.
+    pub decision: oneshot::Sender<Option<Permissions>>,
 }
 pub struct Credential {
     pub pin: Zeroizing<String>,
@@ -351,7 +352,6 @@ impl LanNode {
                 || start.peer.identity == self.io.descriptor.identity
                 || start.peer.server.is_some()
                 || start.permissions == Permissions::default()
-                || start.permissions.audio
             {
                 return Err(PeerError::Authorization);
             }
@@ -405,14 +405,14 @@ impl LanNode {
             _=blocked.changed()=>return Err(PeerError::Authorization),
             _=connection.closed()=>return Err(PeerError::Unreachable),
         };
-        if !allowed
-            || blocked.has_changed().unwrap_or(true)
-            || *blocked.borrow()
-            || credential.expires <= now()
-            || credentials.borrow().revision != credential.revision
-        {
+        let Some(permissions) = allowed.filter(|_| {
+            !blocked.has_changed().unwrap_or(true)
+                && !*blocked.borrow()
+                && credential.expires > now()
+                && credentials.borrow().revision == credential.revision
+        }) else {
             return Err(PeerError::Authorization);
-        }
+        };
         let authorization = self.io.profile.sign_lan(Grant {
             version: foldvia_protocol::VERSION,
             scope: self.scope,
@@ -423,7 +423,7 @@ impl LanNode {
             controller_noise: start.peer.noise,
             host_epoch: self.epoch,
             controller_epoch: start.epoch,
-            permissions: start.permissions,
+            permissions,
             issued_at: now(),
             expires_at: now() + 60,
             same_account_bound: false,
@@ -447,7 +447,7 @@ impl LanNode {
             (tx, rx),
             SessionContext {
                 grant,
-                permissions: start.permissions,
+                permissions,
                 remote: start.peer,
             },
             None,

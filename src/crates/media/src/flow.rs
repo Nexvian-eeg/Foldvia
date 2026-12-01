@@ -2,6 +2,13 @@
 use std::time::{Duration, Instant};
 const PACING_BURST: Duration = Duration::from_millis(2);
 const MIN_FEEDBACK_INTERVAL: Duration = Duration::from_millis(50);
+/// Delay is measured against a windowed minimum, not an all-time minimum: when
+/// the path itself changes RTT (Wi-Fi to cellular, rerouted carrier) an
+/// all-time floor would read every report as queue growth and ratchet the rate
+/// down to the floor for the rest of the session.
+const RTT_WINDOW: Duration = Duration::from_secs(10);
+/// Sustained, loss-free delay step that is accepted as the new path baseline.
+const RTT_REBASE: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Feedback {
@@ -50,6 +57,8 @@ pub struct CongestionController {
     min_rate: u64,
     max_rate: u64,
     min_rtt: Option<Duration>,
+    min_rtt_at: Option<Instant>,
+    above_base_since: Option<Instant>,
     smoothed_rtt: Option<Duration>,
     last_report: Option<Instant>,
     last_sequence: u64,
@@ -86,6 +95,8 @@ impl CongestionController {
             min_rate,
             max_rate,
             min_rtt: None,
+            min_rtt_at: None,
+            above_base_since: None,
             smoothed_rtt: None,
             last_report: None,
             last_sequence: 0,
@@ -119,12 +130,42 @@ impl CongestionController {
             .smoothed_rtt
             .map_or(f.rtt, |r| r.mul_f64(0.875) + f.rtt.mul_f64(0.125));
         self.smoothed_rtt = Some(smoothed);
-        let base = self.min_rtt.map_or(smoothed, |r| r.min(smoothed));
-        self.min_rtt = Some(base);
         let delivered = ((f.received_bytes + f.reliable_received_bytes) as f64
             / f.interval.as_secs_f64()) as u64;
         let loss =
             f.lost_packets as f64 / (f.lost_packets as u64 + f.received_packets as u64) as f64;
+        let mut base = match self.min_rtt {
+            Some(min)
+                if self
+                    .min_rtt_at
+                    .is_some_and(|at| now.saturating_duration_since(at) < RTT_WINDOW) =>
+            {
+                if smoothed < min {
+                    self.min_rtt_at = Some(now);
+                    smoothed
+                } else {
+                    min
+                }
+            }
+            _ => {
+                self.min_rtt_at = Some(now);
+                smoothed
+            }
+        };
+        // A delay step without loss is a slower path, not a longer queue: a
+        // sustained rise rebases the reference instead of ratcheting the rate
+        // down for the rest of the session.
+        if smoothed > base + Duration::from_millis(20) && loss < 0.01 {
+            let since = *self.above_base_since.get_or_insert(now);
+            if now.saturating_duration_since(since) >= RTT_REBASE {
+                base = smoothed;
+                self.min_rtt_at = Some(now);
+                self.above_base_since = None;
+            }
+        } else {
+            self.above_base_since = None;
+        }
+        self.min_rtt = Some(base);
         // Corroborate loss using a propagation-relative queue budget. Its floor
         // covers a pacing burst in each direction. The smoothed delay signal
         // retains its separate jitter allowance.
@@ -228,6 +269,49 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn report_rtt(controller: &mut CongestionController, sequence: u64, rtt_ms: u64, at: Instant) {
+        assert!(controller.report(
+            Feedback {
+                sequence,
+                received_bytes: 90_000,
+                reliable_received_bytes: 0,
+                interval: Duration::from_millis(100),
+                lost_packets: 0,
+                received_packets: 100,
+                rtt: Duration::from_millis(rtt_ms),
+            },
+            at
+        ));
+    }
+    /// A Wi-Fi to cellular switch raises RTT by tens of milliseconds. The path
+    /// itself got slower; the queue did not. The controller must stop reading
+    /// that step as congestion and settle above the floor instead of ratcheting
+    /// down for the rest of the session.
+    #[test]
+    fn persistent_rtt_step_does_not_pin_the_controller_to_the_floor() {
+        let start = Instant::now();
+        let mut controller =
+            CongestionController::new(125_000, 1_000_000, 10_000_000, start).unwrap();
+        let mut sequence = 0;
+        let mut now = start;
+        for _ in 0..30 {
+            sequence += 1;
+            now += Duration::from_millis(100);
+            report_rtt(&mut controller, sequence, 8, now);
+        }
+        let before = controller.budget(now, 10_000_000).media_bytes_per_second;
+        assert!(before > 125_000, "controller must be above the floor");
+        for _ in 0..150 {
+            sequence += 1;
+            now += Duration::from_millis(100);
+            report_rtt(&mut controller, sequence, 45, now);
+        }
+        let after = controller.budget(now, 10_000_000).media_bytes_per_second;
+        assert!(
+            after >= before / 2,
+            "RTT step must not collapse the rate: before {before}, after {after}"
+        );
+    }
     #[test]
     fn feedback_silence_does_not_accumulate_bandwidth_probe_credit() {
         let start = Instant::now();

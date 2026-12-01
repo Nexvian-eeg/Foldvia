@@ -25,10 +25,21 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerEndpoint(Url);
 impl ServerEndpoint {
+    /// Accepts a bare host/IP (https is assumed), keeps an explicit scheme, and
+    /// rejects credentials, query strings and non-root paths. Plain HTTP is
+    /// allowed for testing; callers must surface its security warning.
     pub fn parse(value: &str) -> Result<Self, CoreError> {
-        let url = Url::parse(value).map_err(|_| CoreError::Endpoint)?;
-        let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(CoreError::Endpoint);
+        }
+        let candidate = if value.contains("://") {
+            value.to_owned()
+        } else {
+            format!("https://{value}")
+        };
+        let url = Url::parse(&candidate).map_err(|_| CoreError::Endpoint)?;
+        if !(url.scheme() == "https" || url.scheme() == "http")
             || url.host().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
@@ -43,8 +54,52 @@ impl ServerEndpoint {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
+    /// Plain HTTP leaks tokens and media metadata; the UI warns before saving.
+    pub fn insecure(&self) -> bool {
+        self.0.scheme() == "http"
+    }
     pub fn official() -> Self {
         Self(Url::parse("https://remote.networkcore.top").expect("constant endpoint"))
+    }
+}
+
+/// User-facing quality modes persisted by core; the UI never infers a mode
+/// from raw dimensions, and "clear" is not forced to 4K.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VideoPreset {
+    Smooth,
+    #[default]
+    Balanced,
+    Clear,
+    Custom,
+}
+impl VideoPreset {
+    pub fn request(self) -> Option<foldvia_protocol::video::VideoRequest> {
+        use foldvia_protocol::video::VideoRequest;
+        Some(match self {
+            Self::Smooth => VideoRequest {
+                max_width: 1280,
+                max_height: 720,
+                fps: 30,
+                bitrate: 4_000_000,
+            },
+            Self::Balanced => VideoRequest {
+                max_width: 1920,
+                max_height: 1080,
+                fps: 60,
+                bitrate: 8_000_000,
+            },
+            Self::Clear => VideoRequest {
+                max_width: 2560,
+                max_height: 1440,
+                fps: 60,
+                bitrate: 16_000_000,
+            },
+            Self::Custom => return None,
+        })
+    }
+    pub fn matches(self, request: foldvia_protocol::video::VideoRequest) -> bool {
+        self.request().is_some_and(|preset| preset == request)
     }
 }
 
@@ -60,10 +115,14 @@ pub struct Settings {
     pub bound_without_confirmation: bool,
     #[serde(default)]
     pub request_clipboard: bool,
-    #[serde(default)]
-    pub request_audio: bool,
+    /// Host-side: allow a controller to receive this machine's system audio.
+    #[serde(default = "default_true")]
+    pub allow_audio: bool,
     #[serde(default)]
     pub video: foldvia_protocol::video::VideoRequest,
+    /// Persisted quality mode; Custom uses `video` as the authority.
+    #[serde(default)]
+    pub video_preset: VideoPreset,
     /// Local OS display name; None follows the primary display for new shares.
     #[serde(default)]
     pub capture_display: Option<String>,
@@ -101,8 +160,9 @@ impl Default for Settings {
             block_incoming: false,
             bound_without_confirmation: true,
             request_clipboard: false,
-            request_audio: false,
+            allow_audio: true,
             video: Default::default(),
+            video_preset: VideoPreset::Balanced,
             capture_display: None,
             update_source: crate::update::UpdateSource::Auto,
             check_updates_on_start: true,
@@ -356,6 +416,30 @@ pub fn requires_confirmation(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn server_input_normalizes_scheme_and_flags_http() {
+        assert_eq!(
+            ServerEndpoint::parse(" 192.168.1.10:8443 ")
+                .unwrap()
+                .as_str(),
+            "https://192.168.1.10:8443/"
+        );
+        let insecure = ServerEndpoint::parse("http://example.com").unwrap();
+        assert!(insecure.insecure());
+        assert!(!ServerEndpoint::parse("example.com").unwrap().insecure());
+        assert!(ServerEndpoint::parse("ftp://example.com").is_err());
+        assert!(ServerEndpoint::parse("https://user@example.com").is_err());
+        assert!(ServerEndpoint::parse("https://example.com/path").is_err());
+    }
+    #[test]
+    fn audio_is_allowed_by_default_and_clear_is_not_4k() {
+        let settings = Settings::default();
+        assert!(settings.allow_audio);
+        let clear = VideoPreset::Clear.request().unwrap();
+        assert_eq!((clear.max_width, clear.max_height), (2560, 1440));
+        assert!(VideoPreset::Clear.matches(clear));
+        assert!(!VideoPreset::Clear.matches(settings.video));
+    }
     fn verified(host: DeviceId) -> VerifiedGrant {
         use foldvia_protocol::{Grant, SignedGrant, VERSION};
         let key = ed25519_dalek::SigningKey::generate(&mut rand::rngs::OsRng);
@@ -436,7 +520,12 @@ mod tests {
             requires_confirmation(&settings, true),
             Err(CoreError::Blocked)
         );
-        assert!(ServerEndpoint::parse("http://example.com").is_err());
+        // Plain HTTP is accepted for testing; the UI must show its warning.
+        assert!(
+            ServerEndpoint::parse("http://example.com")
+                .unwrap()
+                .insecure()
+        );
         assert!(ServerEndpoint::parse("https://user:secret@example.com").is_err());
     }
     #[test]

@@ -371,6 +371,7 @@ async fn run() {
             video::Runtime {
                 services: input_service.clone(),
                 commands: None,
+                notices: None,
             },
         ));
         let first = tokio::time::timeout(Duration::from_secs(12), async {

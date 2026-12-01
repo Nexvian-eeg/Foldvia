@@ -36,6 +36,10 @@ pub(super) enum Event {
 pub(super) struct Audio {
     enabled: bool,
     host: bool,
+    muted: bool,
+    /// Viewer-side: an AudioRequest is in flight; only this state may accept an
+    /// in-session AudioGrant. Never inferred from settings.
+    request_pending: bool,
     hub: AudioHub,
     generation: u32,
     phase: Phase,
@@ -54,6 +58,8 @@ impl Audio {
         Self {
             enabled,
             host,
+            muted: false,
+            request_pending: false,
             hub,
             generation: 0,
             phase: Phase::Idle,
@@ -73,6 +79,54 @@ impl Audio {
     }
     pub fn generation(&self) -> u32 {
         self.generation
+    }
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+    /// Viewer asks the host for system audio. A duplicate request is a no-op.
+    pub fn request(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
+        if self.host || self.enabled {
+            return Ok(());
+        }
+        if self.request_pending {
+            return Ok(());
+        }
+        self.request_pending = true;
+        Self::send(control, VideoControl::AudioRequest)
+    }
+    /// Host authorizes a viewer request for this session only.
+    pub fn authorize(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
+        if !self.host {
+            return Err("只有受控端可以授权声音。".into());
+        }
+        if !self.enabled {
+            self.enabled = true;
+            // The explicit grant must reach the viewer before AudioStart so the
+            // viewer's own permission state is updated by its core, not by data.
+            Self::send(control, VideoControl::AudioGrant)?;
+        }
+        self.start(control)
+    }
+    /// Host refuses a viewer request without changing the global setting.
+    pub fn deny(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
+        if !self.host {
+            return Err("只有受控端可以拒绝声音请求。".into());
+        }
+        Self::send(control, VideoControl::AudioDenied)
+    }
+    /// Host withdraws audio from this session; a new request needs consent again.
+    pub fn revoke(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
+        if !self.host {
+            return Err("只有受控端可以撤销声音授权。".into());
+        }
+        self.stop(control)?;
+        self.enabled = false;
+        Ok(())
+    }
+    pub fn set_muted(&mut self, muted: bool) {
+        if !self.host {
+            self.muted = muted;
+        }
     }
     pub fn status(&self) -> Option<String> {
         if !self.enabled {
@@ -182,6 +236,27 @@ impl Audio {
         }
     }
     pub fn control(&mut self, message: VideoControl) -> Result<(), VideoError> {
+        match &message {
+            VideoControl::AudioGrant => {
+                if self.host || !self.request_pending {
+                    return Err("声音授权缺少请求或角色无效。".into());
+                }
+                self.request_pending = false;
+                self.enabled = true;
+                return Ok(());
+            }
+            VideoControl::AudioDenied => {
+                if self.host || !self.request_pending {
+                    return Err("声音拒绝缺少请求或角色无效。".into());
+                }
+                self.request_pending = false;
+                return Ok(());
+            }
+            VideoControl::AudioRequest => {
+                return Err("声音请求只能由受控端处理。".into());
+            }
+            _ => {}
+        }
         if !self.enabled {
             return Err("会话未获系统声音授权。".into());
         }
@@ -231,7 +306,8 @@ impl Audio {
             VideoControl::AudioStop { generation }
                 if !self.host && generation == self.generation =>
             {
-                self.clear()
+                self.clear();
+                self.enabled = false;
             }
             VideoControl::AudioReady { generation }
             | VideoControl::AudioStop { generation }
@@ -323,6 +399,10 @@ impl Audio {
         }
         let packet = Packet::parse(bytes.slice(4..)).map_err(|e| e.to_string())?;
         self.received = self.received.max(packet.sequence);
+        // Muting is local playback policy; the authorization itself is unchanged.
+        if self.muted {
+            return Ok(());
+        }
         self.output
             .as_ref()
             .ok_or("音频播放资源缺失。")?

@@ -14,7 +14,7 @@ Foldvia 使用 Rust 单一技术栈：QUIC 可靠平面承载控制、文件与�
 - LAN → P2P → 当前服务器中继自动选路，后台直连升级与失效降级。
 - 端到端加密的键鼠/文本控制、加密文件浏览与上传下载、需确认的文本剪贴板。
 - Windows WGC 桌面捕获、D3D11 GPU 显示、硬件 H.264/AV1 编解码与系统声音。
-- 软件更新检查：GitHub Releases 唯一来源，支持官方源与 GH-Proxy 加速源，SHA-256 校验后由用户手动安装。
+- 软件更新检查与安装：GitHub Releases 唯一来源，支持官方源与 GH-Proxy 加速源，SHA-256 与 Ed25519 校验后经用户确认静默安装。
 
 ## 目录
 
@@ -82,12 +82,13 @@ $env:FOLDVIA_BIND = '127.0.0.1:47991'
 - GitHub 官方源：`https://api.github.com/repos/Nexvian-eeg/Foldvia/releases/latest`。
 - GH-Proxy：`https://gh-proxy.org/` + 完整 GitHub HTTPS URL。
 
-只有正式仓库的正式 Release、`Foldvia-windows-x64.zip` 与匹配的 Windows x64 平台会被接受。下载限制超时、重定向、响应体和文件大小，校验 ZIP 魔数与 SHA-256（Release digest 或 `SHA256SUMS.txt`）。更新包写入独立目录，校验成功前不替换或执行；当前采用手动安装，不做静默自更新。详见 [软件更新](src/docs/updates.md)。
+只有正式仓库的正式 Release、`Foldvia-Setup-<version>-x64.exe` 与匹配的 `.sig` 会被接受。下载支持重试与 `Range` 断点续传，限制重定向、响应体和文件大小，校验 `MZ` 魔数、SHA-256（Release digest 或 `SHA256SUMS.txt`）与 Ed25519 签名。下载完成后弹出确认窗口，经 UAC 静默覆盖安装并以普通权限重启；UAC 取消时客户端保持运行并保留安装包。详见 [软件更新](src/docs/updates.md)。
 
 ## 发布
 
 正式发布由 `v*` 版本 Tag 触发 `.github/workflows/release.yml`，日常 CI 与发布流程分离。工作流验证 Tag 与 Workspace 版本一致，构建并发布：
 
+- `Foldvia-Setup-<version>-x64.exe` 与 `Foldvia-Setup-<version>-x64.exe.sig`
 - `Foldvia-windows-x64.zip`
 - `Foldvia-server-windows-x64.zip`
 - `Foldvia-server-linux-x64.tar.gz`

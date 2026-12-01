@@ -65,3 +65,111 @@ pub fn fit_to_work_area(hwnd: isize) -> Result<(), crate::PlatformError> {
         Err(crate::PlatformError::Unsupported)
     }
 }
+
+/// Replaces the native caption with a client-drawn strip while keeping the
+/// system frame: buttons, drag, double-click, snap, resize and menus stay native.
+pub fn install_custom_frame(hwnd: isize) -> Result<(), crate::PlatformError> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        if hwnd == 0 {
+            return Err(crate::PlatformError::Native("window handle is null".into()));
+        }
+        crate::win32::frame::install(HWND(hwnd as *mut std::ffi::c_void));
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Err(crate::PlatformError::Unsupported)
+    }
+}
+
+/// Window actions used by the client-drawn caption buttons.
+pub fn minimize(hwnd: isize) -> Result<(), crate::PlatformError> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{SW_MINIMIZE, ShowWindow},
+        };
+        if hwnd == 0 {
+            return Err(crate::PlatformError::Native("window handle is null".into()));
+        }
+        let _ = ShowWindow(HWND(hwnd as *mut std::ffi::c_void), SW_MINIMIZE);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Err(crate::PlatformError::Unsupported)
+    }
+}
+
+pub fn toggle_maximize(hwnd: isize) -> Result<(), crate::PlatformError> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{IsZoomed, SW_MAXIMIZE, SW_RESTORE, ShowWindow},
+        };
+        if hwnd == 0 {
+            return Err(crate::PlatformError::Native("window handle is null".into()));
+        }
+        let window = HWND(hwnd as *mut std::ffi::c_void);
+        let command = if IsZoomed(window).as_bool() {
+            SW_RESTORE
+        } else {
+            SW_MAXIMIZE
+        };
+        let _ = ShowWindow(window, command);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Err(crate::PlatformError::Unsupported)
+    }
+}
+
+pub fn is_maximized(hwnd: isize) -> Result<bool, crate::PlatformError> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsZoomed};
+        if hwnd == 0 {
+            return Err(crate::PlatformError::Native("window handle is null".into()));
+        }
+        let window = HWND(hwnd as *mut std::ffi::c_void);
+        Ok(unsafe { IsZoomed(window) }.as_bool())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Err(crate::PlatformError::Unsupported)
+    }
+}
+
+pub fn close(hwnd: isize) -> Result<(), crate::PlatformError> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{
+            Foundation::{HWND, LPARAM, WPARAM},
+            UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE},
+        };
+        if hwnd == 0 {
+            return Err(crate::PlatformError::Native("window handle is null".into()));
+        }
+        let _ = PostMessageW(
+            Some(HWND(hwnd as *mut std::ffi::c_void)),
+            WM_CLOSE,
+            WPARAM(0),
+            LPARAM(0),
+        );
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        Err(crate::PlatformError::Unsupported)
+    }
+}

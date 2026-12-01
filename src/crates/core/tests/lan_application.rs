@@ -66,7 +66,7 @@ async fn lan_reconnect_requires_fresh_pake_consent_and_stops_on_denial() {
         .unwrap();
     let previous = request.session;
     assert_eq!(Some(request.peer.identity), ready.local_device);
-    request.decision.send(true).unwrap();
+    request.decision.send(Some(request.permissions)).unwrap();
     let peer = first.await.unwrap().unwrap();
     view(&mut state, |state| {
         state
@@ -109,7 +109,7 @@ async fn lan_reconnect_requires_fresh_pake_consent_and_stops_on_denial() {
     );
     let current = request.session;
     assert!(state.borrow().sessions.iter().all(|session| !session.files));
-    request.decision.send(true).unwrap();
+    request.decision.send(Some(request.permissions)).unwrap();
     let peer = restored.await.unwrap().unwrap();
     let ready = view(&mut state, |state| {
         state

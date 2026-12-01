@@ -15,7 +15,7 @@ use foldvia_protocol::{
     signaling::*,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -51,6 +51,15 @@ pub fn start(
     settings: Settings,
     name: String,
 ) -> (Controller, watch::Receiver<Snapshot>) {
+    let mut settings = settings;
+    // Core owns the quality mode: legacy or hand-edited files whose dimensions
+    // no longer match a preset are treated as Custom instead of being inferred
+    // by the UI from raw values.
+    if settings.video_preset != crate::VideoPreset::Custom
+        && !settings.video_preset.matches(settings.video)
+    {
+        settings.video_preset = crate::VideoPreset::Custom;
+    }
     let qos = Arc::new(foldvia_media::qos::Qos::new(settings.upload_limit_mbps));
     let snapshot = Snapshot {
         settings: settings.clone(),
@@ -65,6 +74,7 @@ pub fn start(
         pin: String::new(),
         devices: vec![],
         pending: vec![],
+        audio_request: None,
         sessions: vec![],
         file_browsers: HashMap::new(),
     };
@@ -99,6 +109,7 @@ pub fn start(
             pending: HashMap::new(),
             sessions: HashMap::new(),
             recovering: HashMap::new(),
+            audio_requests: VecDeque::new(),
             services: crate::video::Services::default(),
         }
         .run(),
@@ -158,6 +169,9 @@ struct Actor {
     pending: HashMap<SessionId, SessionOffer>,
     sessions: HashMap<SessionId, Session>,
     recovering: HashMap<SessionId, Recovering>,
+    /// Incoming audio requests that still wait for a host decision. The UI shows
+    /// the front entry only, so several controllers can ask without losing one.
+    audio_requests: VecDeque<api::AudioRequestView>,
 }
 enum Event {
     LanStarted(
@@ -196,6 +210,7 @@ enum Event {
     Policy(bool, Result<(), ServiceError>),
     RetryPolicy,
     Decision(SessionId, bool, Result<(), String>),
+    AudioNotice(SessionId, crate::video::Notice),
     Rotated(bool, Result<(), String>),
     Files(SessionId, FileCommand, Result<FileReply, String>),
     FileTransfer(SessionId, TransferId, Result<u64, String>),
@@ -330,12 +345,31 @@ impl Actor {
             match node.registration() {
                 Ok(r) => {
                     self.snapshot.number = r.number;
-                    self.snapshot.pin = r.pin
+                    // Expired pins are useless to the peer and misleading to the
+                    // user; the number stays visible so the code can be re-issued.
+                    self.snapshot.pin = if r.expires > unix_time() {
+                        r.pin
+                    } else {
+                        String::new()
+                    };
                 }
                 Err(e) => self.snapshot.status = error(e),
             }
         }
+        self.project_audio_requests();
         self.views.send_replace(self.snapshot.clone());
+    }
+    /// The host answers one audio request at a time; keep the rest queued so a
+    /// second controller's request is not silently dropped.
+    fn queue_audio_request(&mut self, request: api::AudioRequestView) {
+        self.audio_requests.retain(|r| r.session != request.session);
+        self.audio_requests.push_back(request);
+    }
+    fn resolve_audio_request(&mut self, session: SessionId) {
+        self.audio_requests.retain(|r| r.session != session);
+    }
+    fn project_audio_requests(&mut self) {
+        self.snapshot.audio_request = self.audio_requests.front().cloned();
     }
     fn rotate(&mut self, foreground: bool) {
         if self.rotating {
@@ -361,10 +395,14 @@ impl Actor {
         }
     }
     fn decide(&mut self, session: SessionId, allow: bool, foreground: bool) {
+        let accepted = allow && !self.settings.block_incoming;
         if let Some(request) = self.lan_pending.remove(&session) {
-            let _ = request
-                .decision
-                .send(allow && !self.settings.block_incoming);
+            let requested = request.permissions;
+            let granted = accepted.then_some(Permissions {
+                audio: requested.audio && self.settings.allow_audio && cfg!(windows),
+                ..requested
+            });
+            let _ = request.decision.send(granted);
             self.snapshot.status = "局域网请求已处理。".into();
             return;
         }
@@ -375,11 +413,11 @@ impl Actor {
             }
             return;
         };
-        let permissions = if allow && !self.settings.block_incoming {
-            Some(offer.authorization.grant.permissions)
-        } else {
-            None
-        };
+        let requested = offer.authorization.grant.permissions;
+        let permissions = accepted.then_some(Permissions {
+            audio: requested.audio && self.settings.allow_audio && cfg!(windows),
+            ..requested
+        });
         self.jobs.spawn(async move {
             Event::Decision(
                 session,
@@ -430,6 +468,8 @@ mod tests {
             abort,
             view: SessionView {
                 audio: false,
+                audio_muted: false,
+                audio_requested: false,
                 device_id: DeviceId::random(),
                 connection: ConnectionId::new(),
                 session: SessionId::random(),

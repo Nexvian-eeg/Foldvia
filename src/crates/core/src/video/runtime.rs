@@ -25,6 +25,11 @@ use std::{
 };
 use tokio::{sync::mpsc, task::JoinSet};
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(5);
+/// A control message may wait for a briefly stalled reliable stream, but a
+/// permanently stuck one has to end the session instead of hiding the fault.
+const CONTROL_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+/// Minimum spacing between host-initiated IDR requests.
+const KEYFRAME_REQUEST_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Outstanding media has its own delivery deadline. Healthy feedback can keep
 /// estimating bandwidth, but cannot acknowledge video that never arrived.
@@ -203,6 +208,7 @@ struct Session {
     decoder_epoch: u64,
     codec_bytes: usize,
     await_keyframe: bool,
+    keyframe_requested_at: Option<Instant>,
     desired_bitrate: u32,
     demand: f64,
     demand_at: Instant,
@@ -306,6 +312,7 @@ pub async fn run(
         decoder_epoch: 0,
         codec_bytes: 0,
         await_keyframe: false,
+        keyframe_requested_at: None,
         desired_bitrate: 0,
         demand: 64_000.0,
         demand_at: now,
@@ -366,10 +373,48 @@ pub async fn run(
     result
 }
 impl Session {
-    fn send_control(&self, message: VideoControl) -> Result<(), VideoError> {
-        self.control
-            .try_send(message)
-            .map_err(|_| "可靠控制通道未及时处理会话消息。".into())
+    /// Session-scoped audio authority. The actor never infers audio state from
+    /// settings: every transition here is an explicit user action for this
+    /// session and is reported back to the core through `Notice`.
+    async fn command(&mut self, command: super::Command) -> Result<(), VideoError> {
+        match command {
+            super::Command::RetryAudio if self.phase == Phase::Streaming => {
+                self.audio.retry(&self.control)?;
+            }
+            super::Command::RequestAudio => {
+                if !self.host && self.phase == Phase::Streaming && !self.audio.enabled() {
+                    self.audio.request(&self.control)?;
+                }
+            }
+            super::Command::AllowAudio => {
+                if self.host && self.phase == Phase::Streaming {
+                    self.audio.authorize(&self.control)?;
+                }
+            }
+            super::Command::DenyAudio => {
+                if self.host {
+                    self.audio.deny(&self.control)?;
+                }
+            }
+            super::Command::RevokeAudio => {
+                if self.host {
+                    self.audio.revoke(&self.control)?;
+                }
+            }
+            super::Command::SetAudioMuted(muted) => self.audio.set_muted(muted),
+            super::Command::RetryAudio => {}
+        }
+        Ok(())
+    }
+    /// Reliable control is a bounded queue in front of a QUIC stream. A short
+    /// stall must apply backpressure instead of ending the desktop session, but
+    /// a permanently stuck stream still has to surface as a failure.
+    async fn send_control(&self, message: VideoControl) -> Result<(), VideoError> {
+        match tokio::time::timeout(CONTROL_SEND_TIMEOUT, self.control.send(message)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err("可靠控制通道已关闭。".into()),
+            Err(_) => Err("可靠控制通道长时间阻塞。".into()),
+        }
     }
     async fn feedback(&self, feedback: VideoFeedback) -> Result<(), VideoError> {
         let envelope = FeedbackEnvelope {
@@ -409,12 +454,9 @@ impl Session {
                 }
             };
             match input {
-                Input::Command(Some(super::Command::RetryAudio))
-                    if self.phase == Phase::Streaming =>
-                {
-                    self.audio.retry(&self.control)?
+                Input::Command(Some(command)) => {
+                    self.command(command).await?;
                 }
-                Input::Command(Some(_)) => {}
                 Input::Command(None) => self.commands = None,
                 Input::Audio(event) => {
                     self.audio
@@ -688,10 +730,19 @@ impl Session {
         Ok(())
     }
     fn request_source_keyframe(&mut self) -> Result<(), VideoError> {
-        if self.host && !self.await_keyframe {
+        // A rejected frame must not turn into an IDR storm: requesting again is
+        // only useful after the path had a chance to drain the previous one.
+        let now = Instant::now();
+        if self.host
+            && !self.await_keyframe
+            && self
+                .keyframe_requested_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= KEYFRAME_REQUEST_INTERVAL)
+        {
             self.worker.send(codec::Command::Keyframe)?;
             self.keyframe_requests += 1;
             self.await_keyframe = true;
+            self.keyframe_requested_at = Some(now);
         }
         Ok(())
     }
@@ -727,10 +778,16 @@ impl Session {
                 continue;
             }
             let bytes = frame.data.len();
-            if self.codec_bytes + bytes > foldvia_media::MAX_ASSEMBLY_BYTES
-                || !self.worker.try_decode(frame, self.decoder_epoch)
-            {
+            if self.codec_bytes + bytes > foldvia_media::MAX_ASSEMBLY_BYTES {
+                // The decoder really is behind: reset it and ask for a keyframe.
                 self.recover_decoder().await?;
+            } else if !self.worker.try_decode(frame, self.decoder_epoch) {
+                // The decode queue is momentarily full. That is ordinary
+                // backpressure, not decoder desynchronisation: dropping one
+                // frame keeps every queued frame and the decoder generation,
+                // while a reset here would discard all in-flight pictures and
+                // trigger an extra IDR.
+                self.dropped += 1;
             } else {
                 self.codec_bytes += bytes;
             }
@@ -850,14 +907,16 @@ impl Session {
                     return Err("本机没有可用的硬件解码器。".into());
                 }
                 self.codecs = decoders.clone();
-                self.send_control(VideoControl::Capabilities { decoders })?;
-                self.send_control(VideoControl::Start(self.request))?;
+                self.send_control(VideoControl::Capabilities { decoders })
+                    .await?;
+                self.send_control(VideoControl::Start(self.request)).await?;
             }
             codec::Event::ViewerRejected { generation, codec } if !self.host => {
                 if generation != self.generation {
                     return Err("无效解码失败代次。".into());
                 }
-                self.send_control(VideoControl::RejectFormat { generation, codec })?;
+                self.send_control(VideoControl::RejectFormat { generation, codec })
+                    .await?;
                 self.phase = Phase::Starting;
                 self.phase_at = now;
             }
@@ -870,13 +929,14 @@ impl Session {
                     self.send_control(VideoControl::InputStatus {
                         generation,
                         blocked,
-                    })?;
+                    })
+                    .await?;
                 }
             }
             codec::Event::Input(batch) if !self.host => {
                 batch.validate().map_err(|e| e.to_string())?;
                 if batch.generation == self.generation && self.phase == Phase::Streaming {
-                    self.send_control(VideoControl::Input(batch))?;
+                    self.send_control(VideoControl::Input(batch)).await?;
                 }
             }
             codec::Event::Error(error) => return Err(error.into()),
@@ -912,7 +972,8 @@ impl Session {
                         .register_stream(1, self.generation, format.codec.media_kind())
                         .map_err(|e| e.to_string())?;
                 }
-                self.send_control(VideoControl::Format(format.clone()))?;
+                self.send_control(VideoControl::Format(format.clone()))
+                    .await?;
                 self.input_blocked = None;
                 self.desired_bitrate = format.bitrate;
                 self.format = Some(format);
@@ -921,7 +982,8 @@ impl Session {
             }
             codec::Event::ViewerReady(generation) if !self.host => {
                 if generation == self.generation {
-                    self.send_control(VideoControl::Ready { generation })?;
+                    self.send_control(VideoControl::Ready { generation })
+                        .await?;
                     if self.phase != Phase::Paused {
                         self.phase = Phase::Streaming;
                     }
@@ -933,7 +995,8 @@ impl Session {
                     VideoControl::Pause
                 } else {
                     VideoControl::Resume
-                })?;
+                })
+                .await?;
                 self.phase = if paused {
                     Phase::Paused
                 } else {
@@ -974,7 +1037,8 @@ impl Session {
                     self.send_control(VideoControl::Bitrate {
                         generation,
                         bitrate,
-                    })?;
+                    })
+                    .await?;
                 }
             }
             codec::Event::SourceChanged { reopen } if self.host => {
@@ -1048,12 +1112,18 @@ impl Session {
                     captured_us: captured.saturating_duration_since(self.started).as_micros()
                         as u64,
                 };
-                let deadline = submitted
-                    + if keyframe {
-                        Duration::from_millis(250)
-                    } else {
-                        Duration::from_millis(150)
-                    };
+                // A frame needs as much time as the admitted path takes to carry
+                // it. Fixed windows made an IDR unschedulable on a slow path:
+                // the pacer rejected it, the encoder produced another IDR, and
+                // the viewer stayed black until the session timed out.
+                let rate = media.budget(now).media_bytes_per_second.max(1);
+                let window = Duration::from_secs_f64(estimated / rate as f64);
+                let (floor, ceiling) = if keyframe {
+                    (Duration::from_millis(250), Duration::from_millis(1200))
+                } else {
+                    (Duration::from_millis(150), Duration::from_millis(300))
+                };
+                let deadline = submitted + window.clamp(floor, ceiling);
                 match media.prepare(header, data, now, deadline, true) {
                     Ok(packets) => {
                         self.demand_bytes += packets

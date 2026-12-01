@@ -15,6 +15,8 @@ hex.workspace = true
 raw-window-handle = "0.6"
 [build-dependencies]
 slint-build.workspace = true
+[dev-dependencies]
+tempfile.workspace = true
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
 [lints]

@@ -13,6 +13,7 @@ ALLOWED = {
     "core": {"protocol", "transport", "media", "platform"},
     "server": {"protocol", "transport"},
     "client": {"protocol", "platform", "core"},
+    "release-tool": set(),
 }
 # The UI submits intents to core and must not grow a second network client.
 UI_NETWORK = re.compile(
@@ -45,7 +46,7 @@ def check():
                 assert not UNSAFE_CODE.search(source), f"{path}: only platform may contain unsafe code"
             if name == "client":
                 assert not UI_NETWORK.search(source), f"{path}: UI must not own sockets, HTTP or TLS"
-    print("Production dependency, unsafe and UI network boundaries passed for all seven crates")
+    print("Production dependency, unsafe and UI network boundaries passed for all eight crates")
 
 if __name__ == "__main__":
     check()

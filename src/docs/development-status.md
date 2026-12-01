@@ -4,11 +4,21 @@
 
 当前模块边界、状态所有权和扩展入口以 [工程架构](architecture.md) 为准；本文件后续日期节点保留历史验证范围。当前剩余功能、能力边界和验证方式以 [工程交接](handoff.md) 为准，下方旧“尚未完成”清单不再作为当前任务列表。
 
+## 当前节点：全工程质量修复与测试体系重建（2026-12-01）
+
+本轮从实际产品行为出发审计全部源码（应用层、媒体链路、服务端/传输、客户端界面），直接修复问题并验证，不做只读报告。修复清单、根因与验证方式见[本轮工程质量修复记录](quality-audit.md)，此处只记录结论：
+
+- 修复声音授权状态不同步、多会话声音请求互相覆盖、静音假翻转；服务端待确认授权被截断；慢链路首帧失败与 IDR 风暴；控制通道抖动即断会话；RTT 台阶后码率永久塌陷；解码队列满被误判失步；低带宽 NACK 整包被拒。
+- 界面修复登录错误不可见、远程文件分页替换、会话行缺少真实媒体状态与“发送文本/重试声音”、离线首页无重试、带图标按钮文字偏移、多显示器 chip 被裁切等。
+- 新增分级门禁 `tools/gate.ps1`（fast/unit/standard/ui/full）与真实客户端冒烟 `tools/ui_smoke.ps1`；新增[测试与质量门禁](testing.md)、[UI 设计规范](ui-design.md)。
+- 本轮实际运行：架构边界、格式、全目标 Clippy、Release 全量测试（183 通过 / 0 失败 / 24 默认忽略）、真实客户端 UI 冒烟全部通过；Release 客户端与服务端重新构建。
+- 未验证：公网双机与对称 NAT、跨机 LAN/P2P、WGC 硬件画质指标、长时间稳定性、Linux 实机、安装包签名与自动更新安装（本机无 Inno Setup 与发布签名密钥）。
+
 ## 当前节点：Foldvia 品牌、软件更新与发布（2026-11-30）
 
 项目正式更名为 **Foldvia 折距**。客户端窗口标题、侧边栏、登录页、关于页、Windows 任务栏与可执行文件属性统一使用 `assets/branding/` 的折叠环标志；七个 crate、两个可执行文件和发布包统一为 `foldvia-*` / `Foldvia-*`。线协议 v5、ALPN、HTTP `/remotelink/v4/...` 路径、加密上下文与数据格式未改动，旧 `REMOTELINK_RUST_*` 环境变量和 `RemoteLink-Rust` 配置目录保留兼容回退。
 
-新增应用级软件更新模块 `core/update.rs`：GitHub Releases 唯一来源，自动/GitHub/GH-Proxy 三种更新源，SemVer 比较，正式版本与 Windows x64 资产校验，响应体/文件大小/超时/重定向/并发限制，SHA-256 与 ZIP 校验，下载进度、取消与手动安装。设置页新增「软件更新」区域；后台检查不阻塞 UI、启动或远控会话。详细边界见[软件更新](updates.md)。
+新增应用级软件更新模块 `core/update.rs`：GitHub Releases 唯一来源，自动/GitHub/GH-Proxy 三种更新源，SemVer 比较，正式版本与 Windows x64 资产校验，响应体/文件大小/超时/重定向/并发限制。自动更新升级为 Inno Setup 安装包：后台检查与下载、`Range` 断点续传、SHA-256 与 Ed25519 验签、安装确认窗口、UAC 静默覆盖安装和普通权限重启；`updates/pending.json` 负责安装结果对账。设置页新增「软件更新」区域；后台检查不阻塞 UI、启动或远控会话。详细边界见[软件更新](updates.md)。
 
 新增 `.github/workflows/release.yml`，由 `v*` Tag 触发并校验 Tag 与 Workspace 版本一致，发布 Windows 客户端、Windows/Linux 服务端和统一校验文件；日常 CI 与发布分离。当前版本 `0.1.0`，仓库尚无正式 Release，首个发布按公开预览版说明。
 

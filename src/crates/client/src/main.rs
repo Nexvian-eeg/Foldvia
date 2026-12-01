@@ -1,7 +1,8 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
 use foldvia_core::{
     APP_VERSION, ServerEndpoint, Settings,
     application::{self, Command, Controller, FileAction, Snapshot},
-    update::{self, Phase, UpdateSource, UpdateView},
+    update::{self, PendingOutcome, Phase, UpdateSource, UpdateView},
 };
 use foldvia_platform::{load_settings, monitors, settings_directory, shell};
 use foldvia_protocol::{
@@ -15,9 +16,15 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
+use update_install::{InstallOutcome, InstallRequest};
 slint::include_modules!();
+mod update_install;
 
 struct DisplayChoice {
     key: Option<String>,
@@ -143,10 +150,23 @@ struct FileView {
     session: Option<SessionId>,
     revision: u64,
     path: String,
+    /// Remote entries accumulated across cursor pages of the same directory.
+    entries: Vec<EntryItem>,
+    /// The next `Directory` reply is a continuation, not a fresh listing.
+    appending: bool,
     /// Outgoing file sessions when a code-based file connection was requested.
     waiting: Option<usize>,
     /// UI-side transfer rate estimate derived from snapshot byte deltas.
     speeds: HashMap<SessionId, SpeedSample>,
+}
+/// 控制码/验证码每三位分组显示，复制时仍使用原始值。
+fn group_digits(value: &str) -> String {
+    let digits: Vec<char> = value.chars().filter(char::is_ascii_digit).collect();
+    digits
+        .chunks(3)
+        .map(|chunk| chunk.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -270,6 +290,19 @@ fn save_tracked(
         }
     }
 }
+/// Persists a validated endpoint, including the bounded saved-server list.
+fn commit_connection(
+    ui: &slint::Weak<MainWindow>,
+    controller: &Controller,
+    pending: &Rc<RefCell<Option<SavePending>>>,
+    next: Settings,
+) {
+    let mut next = next;
+    if next.selected != ServerEndpoint::official() && !next.saved_servers.contains(&next.selected) {
+        next.saved_servers.push(next.selected.clone());
+    }
+    save_tracked(ui, controller, pending, next);
+}
 /// 连续修改设置时以上一次待提交的目标为基准，避免用旧快照覆盖尚未确认的改动。
 fn editable_settings(
     latest: &Rc<RefCell<Snapshot>>,
@@ -290,8 +323,15 @@ fn friendly_status(status: &str) -> String {
         "dns error",
         "connection refused",
     ];
+    const RESPONSE: [&str; 3] = [
+        "invalid service response",
+        "service identity or protocol mismatch",
+        "invalid device proof",
+    ];
     if status.starts_with("连接失败") && NETWORK.iter().any(|marker| status.contains(marker)) {
         "无法连接服务器，请检查网络或服务器地址。".into()
+    } else if RESPONSE.iter().any(|marker| status.contains(marker)) {
+        format!("{status}（服务器响应无法识别，请确认地址指向 Foldvia 服务器且版本匹配）")
     } else {
         status.to_string()
     }
@@ -312,7 +352,11 @@ fn push_message(
     }
     let shown = friendly_status(status);
     *message.borrow_mut() = Some((shown.clone(), Instant::now() + Duration::from_secs(8)));
-    ui.set_message_text(shown.into());
+    ui.set_message_text(shown.clone().into());
+    // 账号弹窗遮挡浮层提示；把同一状态写进表单错误，登录失败才看得见原因。
+    if ui.get_account_open() {
+        ui.set_form_error(shown.into());
+    }
 }
 fn sync_settings(ui: &MainWindow, s: &Snapshot, displays: &mut Vec<DisplayChoice>) {
     show_displays(ui, displays, s.settings.capture_display.as_deref());
@@ -331,7 +375,8 @@ fn sync_settings(ui: &MainWindow, s: &Snapshot, displays: &mut Vec<DisplayChoice
     ui.set_allow_incoming(!s.settings.block_incoming);
     ui.set_auto_confirm(s.settings.bound_without_confirmation);
     ui.set_request_clipboard(s.settings.request_clipboard);
-    ui.set_request_audio(s.settings.request_audio);
+    ui.set_allow_audio(s.settings.allow_audio);
+    ui.set_video_custom(s.settings.video_preset == foldvia_core::VideoPreset::Custom);
     ui.set_reduce_motion(s.settings.reduce_motion);
     ui.set_use_official(s.settings.selected == ServerEndpoint::official());
     if s.settings.selected != ServerEndpoint::official() {
@@ -410,6 +455,52 @@ fn render_update(ui: &MainWindow, view: &UpdateView, automatic: bool) {
     }
 }
 
+fn update_activity_text(snapshot: &Snapshot) -> String {
+    let sessions = snapshot.sessions.len();
+    if sessions == 0 {
+        return String::new();
+    }
+    let transfers = snapshot
+        .sessions
+        .iter()
+        .filter(|session| session.transfer.is_some())
+        .count();
+    if transfers > 0 {
+        format!(
+            "当前有 {sessions} 个活动远程会话，其中 {transfers} 个正在传输文件。更新会结束这些连接。"
+        )
+    } else {
+        format!("当前有 {sessions} 个活动远程会话。更新会结束这些会话。")
+    }
+}
+
+/// Opens the install prompt once per downloaded version and keeps the activity
+/// warning in sync with the current application snapshot.
+fn sync_update_prompt(
+    ui: &MainWindow,
+    view: &UpdateView,
+    snapshot: &Snapshot,
+    prompted: &mut Option<String>,
+) {
+    let activity = update_activity_text(snapshot);
+    ui.set_update_has_activity(!activity.is_empty());
+    ui.set_update_activity_text(activity.into());
+    if view.phase != Phase::Downloaded {
+        ui.set_update_install_open(false);
+        return;
+    }
+    let version = view
+        .release
+        .as_ref()
+        .map(|release| release.version.clone())
+        .unwrap_or_default();
+    if !version.is_empty() && prompted.as_deref() != Some(version.as_str()) {
+        *prompted = Some(version);
+        ui.set_update_install_status(SharedString::default());
+        ui.set_update_install_open(true);
+    }
+}
+
 fn render(
     ui: &MainWindow,
     s: &Snapshot,
@@ -424,11 +515,11 @@ fn render(
     ui.set_online(s.online);
     ui.set_account_name(s.account.clone().unwrap_or_default().into());
     ui.set_recovery_ready(s.recovery_available);
-    ui.set_local_number(s.number.clone().into());
-    ui.set_local_pin(s.pin.clone().into());
+    ui.set_local_number(group_digits(&s.number).into());
+    ui.set_local_pin(group_digits(&s.pin).into());
     ui.set_server_label(
         if s.settings.lan_only {
-            "局域网独立模式"
+            "局域网"
         } else if s.settings.selected == ServerEndpoint::official() {
             "官方服务器"
         } else {
@@ -496,6 +587,16 @@ fn render(
                 .collect::<Vec<_>>(),
         )));
     }
+    if previous.is_none_or(|p| p.audio_request != s.audio_request) {
+        ui.set_audio_request_open(s.audio_request.is_some());
+        ui.set_audio_request_title(
+            s.audio_request
+                .as_ref()
+                .map(|request| request.title.clone())
+                .unwrap_or_default()
+                .into(),
+        );
+    }
     if previous.is_none_or(|p| p.sessions != s.sessions) {
         ui.set_has_clipboard_notice(s.sessions.iter().any(|s| s.clipboard_bytes > 0));
         if let Some(pending) = s.sessions.iter().find(|s| s.clipboard_bytes > 0) {
@@ -557,6 +658,8 @@ fn render(
                     incoming: p.incoming,
                     desktop: p.desktop,
                     audio: p.audio,
+                    audio_muted: p.audio_muted,
+                    audio_requested: p.audio_requested,
                     files: p.files,
                     media: p.media.clone().into(),
                     transfer_id: p
@@ -723,21 +826,33 @@ fn render(
                 entries,
                 cursor,
             } => {
-                if files.path != *path {
-                    ui.set_remote_file("".into());
+                let continuation = files.appending;
+                if !continuation {
+                    files.entries.clear();
+                    if files.path != *path {
+                        ui.set_remote_file("".into());
+                    }
                 }
                 files.path = path.clone();
+                // A cursor reply carries only the next page: append it, otherwise
+                // "加载更多" would replace the rows the user already sees.
+                files.entries.extend(entries.iter().map(|e| EntryItem {
+                    name: e.name.clone().into(),
+                    directory: e.directory,
+                    size: if e.directory {
+                        SharedString::default()
+                    } else {
+                        human_bytes(e.bytes).into()
+                    },
+                }));
+                files.appending = false;
+                // The selected name may be gone after a delete or rename.
+                let current = ui.get_remote_file();
+                if !current.is_empty() && !files.entries.iter().any(|e| e.name == current) {
+                    ui.set_remote_file("".into());
+                }
                 ui.set_remote_path(path.clone().into());
-                ui.set_entries(ModelRc::new(VecModel::from(
-                    entries
-                        .iter()
-                        .map(|e| EntryItem {
-                            name: e.name.clone().into(),
-                            directory: e.directory,
-                            size: format!("{} B", e.bytes).into(),
-                        })
-                        .collect::<Vec<_>>(),
-                )));
+                ui.set_entries(ModelRc::new(VecModel::from(files.entries.clone())));
                 ui.set_has_next(cursor.is_some());
             }
             FileReply::Desktop { path } => ui.set_remote_path(path.clone().into()),
@@ -747,26 +862,66 @@ fn render(
 }
 #[cfg(windows)]
 fn fit_main_window(ui: &MainWindow) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let handle = ui.window().window_handle();
-    let Ok(raw) = handle.window_handle() else {
+    let Some(hwnd) = window_handle(ui) else {
         return;
     };
-    if let RawWindowHandle::Win32(raw) = raw.as_raw()
-        && let Err(error) = foldvia_platform::window::fit_to_work_area(raw.hwnd.get())
-    {
+    if let Err(error) = foldvia_platform::window::install_custom_frame(hwnd) {
+        eprintln!("Foldvia custom frame failed: {error}");
+    }
+    if let Err(error) = foldvia_platform::window::fit_to_work_area(hwnd) {
         eprintln!("Foldvia window placement failed: {error}");
     }
+    ui.window().request_redraw();
 }
+
+/// 等 winit 在事件循环里真正创建窗口后，再替换框架并移入工作区。
+#[cfg(windows)]
+fn show_when_ready(ui: slint::Weak<MainWindow>) {
+    show_when_ready_after(ui, 0);
+}
+
+#[cfg(windows)]
+fn show_when_ready_after(ui: slint::Weak<MainWindow>, attempt: u32) {
+    if let Some(window) = ui.upgrade()
+        && window_handle(&window).is_some()
+    {
+        fit_main_window(&window);
+        return;
+    }
+    if attempt < 400 {
+        slint::Timer::single_shot(Duration::from_millis(5), move || {
+            show_when_ready_after(ui, attempt + 1);
+        });
+    }
+}
+
+#[cfg(windows)]
+fn window_handle(ui: &MainWindow) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = ui.window().window_handle();
+    let raw = handle.window_handle().ok()?;
+    match raw.as_raw() {
+        RawWindowHandle::Win32(raw) => Some(raw.hwnd.get()),
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+fn window_handle(_: &MainWindow) -> Option<isize> {
+    None
+}
+
 #[cfg(not(windows))]
 fn fit_main_window(_: &MainWindow) {}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    foldvia_platform::detach_console();
     let mut args = std::env::args().skip(1);
     let mut directory = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--version" | "-V" => {
+                foldvia_platform::attach_parent_console();
                 println!(
                     "Foldvia 折距 {}（线协议 {}）",
                     APP_VERSION,
@@ -775,6 +930,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Ok(());
             }
             "--help" | "-h" => {
+                foldvia_platform::attach_parent_console();
                 println!(
                     "Foldvia 折距 {}\n\n用法: foldvia-client [--data-dir <绝对路径>] [--inspect-platform] [--version]",
                     APP_VERSION
@@ -803,6 +959,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !directory.is_absolute() {
         return Err("data directory must be absolute".into());
     }
+    // Held until the process exits so the update installer can wait for us.
+    let _instance_mutex = match shell::hold_instance_mutex() {
+        Ok(mutex) => Some(mutex),
+        Err(error) => {
+            eprintln!("Foldvia instance mutex unavailable: {error}");
+            None
+        }
+    };
+    let update_message = match update::reconcile_pending(&directory, APP_VERSION) {
+        PendingOutcome::Updated { version } => Some(format!("已更新到 Foldvia {version}。")),
+        PendingOutcome::Failed { version } => Some(format!(
+            "上次更新到 {version} 未完成或已取消，安装包已保留，可重新检查更新后重试。"
+        )),
+        PendingOutcome::None => None,
+    };
     let settings: Settings = load_settings(&directory.join("settings.json"))?.unwrap_or_default();
     settings.validate()?;
     let runtime = tokio::runtime::Runtime::new()?;
@@ -990,6 +1161,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let save_ok_until = Rc::new(RefCell::new(None::<Instant>));
     let message = Rc::new(RefCell::new(None::<(String, Instant)>));
     let last_status = Rc::new(RefCell::new(String::new()));
+    let updating = Arc::new(AtomicBool::new(false));
+    let update_prompted = Rc::new(RefCell::new(None::<String>));
     render(
         &ui,
         &latest.borrow(),
@@ -1008,6 +1181,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &latest_update.borrow(),
         latest.borrow().settings.check_updates_on_start,
     );
+    if let Some(text) = update_message {
+        push_message(&ui, &text, &message, &last_status);
+    }
     let timer = slint::Timer::default();
     {
         let weak = ui.as_weak();
@@ -1020,6 +1196,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let message = message.clone();
         let last_status = last_status.clone();
         let latest_update = latest_update.clone();
+        let update_prompted = update_prompted.clone();
         let mut update_views = update_views.clone();
         timer.start(
             slint::TimerMode::Repeated,
@@ -1082,11 +1259,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         &controller,
                     );
                     *latest.borrow_mut() = next;
+                    if latest_update.borrow().phase == Phase::Downloaded
+                        && let Some(ui) = weak.upgrade()
+                    {
+                        let mut prompted = update_prompted.borrow_mut();
+                        sync_update_prompt(
+                            &ui,
+                            &latest_update.borrow(),
+                            &latest.borrow(),
+                            &mut prompted,
+                        );
+                    }
                 }
                 if update_views.has_changed().unwrap_or(false) {
                     let next = update_views.borrow_and_update().clone();
                     if let Some(ui) = weak.upgrade() {
                         render_update(&ui, &next, latest.borrow().settings.check_updates_on_start);
+                        let mut prompted = update_prompted.borrow_mut();
+                        sync_update_prompt(&ui, &next, &latest.borrow(), &mut prompted);
                     }
                     *latest_update.borrow_mut() = next;
                 }
@@ -1129,6 +1319,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = controller.clone();
         let w = ui.as_weak();
         ui.on_logout(move || send(&w, &c, Command::Logout));
+    }
+    {
+        let w = ui.as_weak();
+        ui.on_lan_login_hint(move || {
+            if let Some(ui) = w.upgrade() {
+                let text = "当前为局域网模式，请切换至服务器模式登录。";
+                ui.set_status_text(text.into());
+                ui.set_message_text(text.into());
+            }
+        });
+    }
+    #[cfg(windows)]
+    {
+        let w = ui.as_weak();
+        ui.on_minimize_window(move || {
+            if let Some(ui) = w.upgrade()
+                && let Some(hwnd) = window_handle(&ui)
+            {
+                let _ = foldvia_platform::window::minimize(hwnd);
+            }
+        });
+        let w = ui.as_weak();
+        ui.on_toggle_maximize(move || {
+            if let Some(ui) = w.upgrade()
+                && let Some(hwnd) = window_handle(&ui)
+            {
+                let _ = foldvia_platform::window::toggle_maximize(hwnd);
+                if let Ok(maximized) = foldvia_platform::window::is_maximized(hwnd) {
+                    ui.set_maximized(maximized);
+                }
+            }
+        });
+        // 标题按钮由客户区绘制；这里同步窗口真实的缩放状态，覆盖双击、
+        // 窗口吸附和系统菜单等原生路径触发的最大化/还原。
+        let restore_state = Rc::new(slint::Timer::default());
+        {
+            let w = ui.as_weak();
+            let timer = restore_state.clone();
+            timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(200),
+                move || {
+                    if let Some(ui) = w.upgrade()
+                        && let Some(hwnd) = window_handle(&ui)
+                    {
+                        let maximized =
+                            foldvia_platform::window::is_maximized(hwnd).unwrap_or(false);
+                        if ui.get_maximized() != maximized {
+                            ui.set_maximized(maximized);
+                        }
+                    }
+                },
+            );
+        }
+        let w = ui.as_weak();
+        ui.on_close_window(move || {
+            let _keep_timer_alive = &restore_state;
+            if let Some(ui) = w.upgrade()
+                && let Some(hwnd) = window_handle(&ui)
+            {
+                let _ = foldvia_platform::window::close(hwnd);
+            }
+        });
     }
     {
         let c = controller.clone();
@@ -1240,6 +1493,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = controller.clone();
         let w = ui.as_weak();
+        ui.on_request_audio(move |id| {
+            if let Some(session) = session(&id) {
+                send(&w, &c, Command::RequestAudio(session));
+            }
+        });
+    }
+    {
+        let c = controller.clone();
+        let w = ui.as_weak();
+        let latest = latest.clone();
+        ui.on_decide_audio(move |allow| {
+            let Some(session) = latest
+                .borrow()
+                .audio_request
+                .as_ref()
+                .map(|request| request.session)
+            else {
+                return;
+            };
+            send(&w, &c, Command::DecideAudio { session, allow });
+        });
+    }
+    {
+        let c = controller.clone();
+        let w = ui.as_weak();
+        ui.on_revoke_audio(move |id| {
+            if let Some(session) = session(&id) {
+                send(&w, &c, Command::RevokeAudio(session));
+            }
+        });
+    }
+    {
+        let c = controller.clone();
+        let w = ui.as_weak();
+        ui.on_mute_audio(move |id, muted| {
+            if let Some(session) = session(&id) {
+                send(&w, &c, Command::SetAudioMuted { session, muted });
+            }
+        });
+    }
+    {
+        let c = controller.clone();
+        let w = ui.as_weak();
         ui.on_disconnect(move |id| {
             if let Some(connection) = connection(&id) {
                 send(&w, &c, Command::Disconnect(connection));
@@ -1292,7 +1588,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "allow-incoming" => next.block_incoming = !value,
                 "auto-confirm" => next.bound_without_confirmation = value,
                 "clipboard" => next.request_clipboard = value,
-                "audio" => next.request_audio = value,
+                "allow-audio" => next.allow_audio = value,
                 "reduce-motion" => next.reduce_motion = value,
                 _ => return,
             }
@@ -1326,6 +1622,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let w = ui.as_weak();
         let latest = latest.clone();
         let pending = pending_save.clone();
+        let insecure = Rc::new(RefCell::new(None::<Settings>));
+        let pending_insecure = insecure.clone();
         ui.on_apply_connection(move |lan, official, address| {
             let mut next = editable_settings(&latest, &pending);
             let endpoint = if lan {
@@ -1339,12 +1637,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(endpoint) => {
                     next.selected = endpoint;
                     next.lan_only = lan;
-                    if next.selected != ServerEndpoint::official()
-                        && !next.saved_servers.contains(&next.selected)
-                    {
-                        next.saved_servers.push(next.selected.clone());
+                    if next.selected.insecure() {
+                        *pending_insecure.borrow_mut() = Some(next);
+                        if let Some(ui) = w.upgrade() {
+                            ui.set_insecure_address(address.clone());
+                            ui.set_insecure_open(true);
+                        }
+                    } else {
+                        commit_connection(&w, &c, &pending, next);
                     }
-                    save_tracked(&w, &c, &pending, next);
                 }
                 Err(e) => {
                     if let Some(ui) = w.upgrade() {
@@ -1352,6 +1653,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_message_text(e.to_string().into());
                     }
                 }
+            }
+        });
+        let c = controller.clone();
+        let w = ui.as_weak();
+        let pending = pending_save.clone();
+        let cancel_insecure = insecure.clone();
+        ui.on_confirm_insecure(move || {
+            let Some(next) = insecure.borrow_mut().take() else {
+                return;
+            };
+            commit_connection(&w, &c, &pending, next);
+        });
+        let w = ui.as_weak();
+        ui.on_cancel_insecure(move || {
+            cancel_insecure.borrow_mut().take();
+            if let Some(ui) = w.upgrade() {
+                ui.set_insecure_open(false);
             }
         });
     }
@@ -1373,7 +1691,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut next = editable_settings(&latest, &pending);
             next.video = request;
+            next.video_preset = foldvia_core::VideoPreset::Custom;
             save_tracked(&w, &c, &pending, next);
+        });
+    }
+    {
+        let c = controller.clone();
+        let w = ui.as_weak();
+        ui.on_set_video_preset(move |index| {
+            let preset = match index {
+                0 => foldvia_core::VideoPreset::Smooth,
+                1 => foldvia_core::VideoPreset::Balanced,
+                2 => foldvia_core::VideoPreset::Clear,
+                _ => foldvia_core::VideoPreset::Custom,
+            };
+            send(&w, &c, Command::SetVideoPreset(preset));
         });
     }
     {
@@ -1423,6 +1755,92 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let updater = updater.clone();
         ui.on_cancel_update(move || {
             updater.cancel();
+        });
+    }
+    {
+        let w = ui.as_weak();
+        let latest_update = latest_update.clone();
+        let root = directory.clone();
+        let updating = updating.clone();
+        ui.on_install_update(move || {
+            let Some(ui) = w.upgrade() else {
+                return;
+            };
+            if ui.get_update_install_busy() {
+                return;
+            }
+            let (setup, version, sha256, phase) = {
+                let view = latest_update.borrow();
+                (
+                    view.downloaded.clone(),
+                    view.release
+                        .as_ref()
+                        .map(|release| release.version.clone())
+                        .unwrap_or_default(),
+                    view.sha256.clone(),
+                    view.phase,
+                )
+            };
+            if phase != Phase::Downloaded {
+                ui.set_update_install_status("更新包尚未就绪，请先下载并完成校验。".into());
+                return;
+            }
+            let Some(setup) = setup.filter(|path| path.is_file()) else {
+                ui.set_update_install_status("更新包不存在，请重新检查更新。".into());
+                return;
+            };
+            let Some(sha256) = sha256.filter(|value| !value.trim().is_empty()) else {
+                ui.set_update_install_status("缺少更新包校验摘要，请重新检查更新。".into());
+                return;
+            };
+            if version.is_empty() {
+                ui.set_update_install_status("更新版本信息缺失，请重新检查更新。".into());
+                return;
+            }
+            ui.set_update_install_busy(true);
+            ui.set_update_install_status("正在等待 Windows 管理员授权…".into());
+            let weak = ui.as_weak();
+            let root = root.clone();
+            let updating = updating.clone();
+            std::thread::spawn(move || {
+                let outcome = update_install::run(&InstallRequest {
+                    root,
+                    version,
+                    current: APP_VERSION.to_string(),
+                    setup,
+                    sha256,
+                });
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else {
+                        return;
+                    };
+                    match outcome {
+                        InstallOutcome::Approved => {
+                            updating.store(true, Ordering::Relaxed);
+                            ui.set_update_install_status("正在退出并安装更新…".into());
+                            let _ = slint::quit_event_loop();
+                        }
+                        InstallOutcome::Cancelled => {
+                            ui.set_update_install_busy(false);
+                            ui.set_update_install_status(
+                                "已取消管理员授权，客户端保持运行，更新包已保留。".into(),
+                            );
+                        }
+                        InstallOutcome::Failed(message) => {
+                            ui.set_update_install_busy(false);
+                            ui.set_update_install_status(message.into());
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let w = ui.as_weak();
+        ui.on_dismiss_update(move || {
+            if let Some(ui) = w.upgrade() {
+                ui.set_update_install_open(false);
+            }
         });
     }
     {
@@ -1527,10 +1945,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = controller.clone();
         let w = ui.as_weak();
         let latest = latest.clone();
+        let files = files.clone();
         ui.on_file_action(move |id, action, remote, local| {
             let Some(session) = session(&id) else {
                 return;
             };
+            if action.as_str() == "next" {
+                // Mark the next directory reply as a continuation page.
+                files.borrow_mut().appending = true;
+            }
             let action = match action.as_str() {
                 "desktop" => FileAction::Metadata(FileCommand::Desktop),
                 "next" => {
@@ -1601,20 +2024,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             send(&w, &c, Command::File { session, action });
         });
     }
-    ui.show()?;
+    #[cfg(windows)]
     {
-        let weak = ui.as_weak();
-        slint::Timer::single_shot(Duration::from_millis(150), move || {
-            if let Some(ui) = weak.upgrade() {
-                fit_main_window(&ui);
-            }
-        });
+        // 先在屏幕外创建窗口，等句柄就绪后换上自定义框架并居中，再移入工作区。
+        // 这样启动时不会闪现带原生标题栏、位于默认位置的首帧。
+        ui.window()
+            .set_position(slint::PhysicalPosition::new(-32000, -32000));
     }
+    ui.show()?;
+    #[cfg(windows)]
+    show_when_ready(ui.as_weak());
     let result = ui.run();
     timer.stop();
     drop(ui);
+    let shutdown_budget = if updating.load(Ordering::Relaxed) {
+        Duration::from_secs(1)
+    } else {
+        Duration::from_secs(3)
+    };
     let _ = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(shutdown_budget, async {
             let _ = controller.shutdown().await;
             let _ = updater.shutdown().await;
         })
@@ -1622,7 +2051,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     drop(controller);
     drop(updater);
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    runtime.shutdown_timeout(if updating.load(Ordering::Relaxed) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(2)
+    });
     result?;
     Ok(())
 }

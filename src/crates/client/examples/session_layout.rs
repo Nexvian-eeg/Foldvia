@@ -14,6 +14,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 title: format!("设备 {i} · {}", "很长的已验证设备名称".repeat(7)).into(),
                 incoming: i == 3,
                 audio: i != 1 && i % 2 == 0,
+                audio_muted: i == 5,
+                audio_requested: i == 6,
                 desktop: i != 1 && i % 3 != 0,
                 files: i != 1,
                 media: if i == 1 {

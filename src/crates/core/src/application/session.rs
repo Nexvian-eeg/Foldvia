@@ -28,6 +28,8 @@ impl Actor {
         let (media_commands, media_incoming) = mpsc::channel(4);
         let view = SessionView {
             audio: peer.permissions().audio,
+            audio_muted: false,
+            audio_requested: false,
             device_id: peer.remote_identity(),
             connection: intent
                 .as_ref()
@@ -60,16 +62,19 @@ impl Actor {
             request: self.settings.video,
         };
         let abort = self.jobs.spawn(async move {
+            let (notice_tx, notice_rx) = mpsc::channel(4);
             let (result, interrupted) = run_session(
                 peer,
                 rx,
                 clip_rx,
                 epoch,
                 events,
+                notice_rx,
                 SessionRuntime {
                     media: crate::video::Runtime {
                         services,
                         commands: Some(media_incoming),
+                        notices: Some(notice_tx),
                     },
                     video: video_options,
                     gate,
@@ -125,6 +130,7 @@ async fn run_session(
     clip_requests: mpsc::Receiver<crate::clipboard::SendText>,
     epoch: u64,
     events: mpsc::Sender<(u64, Event)>,
+    mut notices: mpsc::Receiver<crate::video::Notice>,
     runtime: SessionRuntime,
 ) -> (Result<(), String>, Option<crate::peer::Interruption>) {
     let SessionRuntime {
@@ -166,6 +172,15 @@ async fn run_session(
             }
             std::future::pending::<Result<(), String>>().await
         };
+        let notice_forward = async {
+            while let Some(notice) = notices.recv().await {
+                events
+                    .send((epoch, Event::AudioNotice(id, notice)))
+                    .await
+                    .map_err(error)?;
+            }
+            std::future::pending::<Result<(), String>>().await
+        };
         tokio::select! {
             result=files=>result,
             result=clipboard=>result,
@@ -178,6 +193,7 @@ async fn run_session(
                 },
             },
             result=forward=>result,
+            result=notice_forward=>result,
         }
     } else {
         tokio::select! {result=files=>result,result=clipboard=>result}

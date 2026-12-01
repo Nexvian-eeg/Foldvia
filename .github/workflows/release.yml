@@ -40,9 +40,10 @@ jobs:
           高性能跨平台远程互联软件。折叠距离，自由连接。 · Fold the Distance.
 
           ## Windows 客户端
-          - 下载 `Foldvia-windows-x64.zip`，解压后运行 `foldvia-client.exe`。
+          - 推荐下载 `Foldvia-Setup-{version}-x64.exe` 安装；应用内更新会校验 SHA-256 与 Ed25519 签名后提示重启安装。
+          - 或下载 `Foldvia-windows-x64.zip` 解压后运行 `foldvia-client.exe`（便携版，不参与自动更新）。
           - 首次启动会在当前用户配置目录创建独立设置，不读取旧版 .NET 数据。
-          - 客户端内置软件更新检查，只读取本仓库的正式 Release；更新包下载后校验 SHA-256，由用户手动运行安装。
+          - 安装包未做 Authenticode 代码签名，Windows 可能提示未知发布者；应用内更新仍会校验独立发布签名。
 
           ## 服务端
           - Windows: `Foldvia-server-windows-x64.zip`
@@ -78,14 +79,55 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Install Inno Setup
+        run: choco install innosetup --version=6.7.1 --no-progress -y
       - name: Build Windows client and server
         run: cargo build --workspace --release --locked
-      - name: Package Windows artifacts
+      - name: Build Windows installer
         run: |
           $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
           $version = ($meta.packages | Where-Object { $_.name -eq 'foldvia-client' }).version
           $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
           New-Item -ItemType Directory -Force $out | Out-Null
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=$version" "/O$out" "packaging\foldvia-client.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+      - name: Sign Windows installer
+        env:
+          FOLDVIA_UPDATE_SIGNING_KEY: ${{ secrets.FOLDVIA_UPDATE_SIGNING_KEY }}
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object { $_.name -eq 'foldvia-client' }).version
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          $seed = $env:FOLDVIA_UPDATE_SIGNING_KEY
+          if ([string]::IsNullOrWhiteSpace($seed)) {
+            throw "FOLDVIA_UPDATE_SIGNING_KEY is not configured"
+          }
+          if ($seed -notmatch '^[0-9a-fA-F]{64}$') {
+            throw "FOLDVIA_UPDATE_SIGNING_KEY must be a 32-byte hex seed"
+          }
+          $setup = Join-Path $out "Foldvia-Setup-$version-x64.exe"
+          & 'target\release\foldvia-release-tool.exe' sign $setup $version
+          if ($LASTEXITCODE -ne 0) { throw "installer signing failed" }
+          $signature = (Get-Content "$setup.sig" -Raw).Trim()
+          if ($signature -notmatch '^[0-9a-f]{128}$') {
+            throw "installer signature is malformed"
+          }
+          # The private seed must never be present in any uploaded artifact.
+          $latin1 = [Text.Encoding]::GetEncoding(28591)
+          $lower = $seed.ToLowerInvariant()
+          $upper = $seed.ToUpperInvariant()
+          Get-ChildItem $out -File | ForEach-Object {
+            $text = $latin1.GetString([IO.File]::ReadAllBytes($_.FullName))
+            if ($text.Contains($lower) -or $text.Contains($upper)) {
+              throw "signing key leaked into $($_.Name)"
+            }
+          }
+      - name: Package Windows artifacts
+        run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object { $_.name -eq 'foldvia-client' }).version
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
           $client = Join-Path $out 'client'
           $server = Join-Path $out 'server'
           New-Item -ItemType Directory -Force $client, $server | Out-Null
@@ -95,8 +137,9 @@ jobs:
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'THIRD_PARTY_NOTICES.md') $server
           $clientReadme = @(
             "Foldvia 折距 $version — Windows 客户端",
-            "1. 解压后运行 foldvia-client.exe。",
-            "2. 更新检查仅访问 GitHub 正式 Release。",
+            "1. 运行 Foldvia-Setup-$version-x64.exe 安装（推荐，支持应用内自动更新）。",
+            "2. 或解压后直接运行 foldvia-client.exe 作为便携版。",
+            "3. 更新检查仅访问 GitHub 正式 Release，安装包校验 SHA-256 与 Ed25519 签名。",
             "线协议 v5，客户端与服务端必须使用同一版本。"
           ) -join "`n"
           $serverReadme = @(
@@ -108,15 +151,21 @@ jobs:
           Set-Content -Path (Join-Path $server 'README.txt') -Value $serverReadme -Encoding UTF8
           Compress-Archive -Path (Join-Path $client '*') -DestinationPath (Join-Path $out 'Foldvia-windows-x64.zip') -Force
           Compress-Archive -Path (Join-Path $server '*') -DestinationPath (Join-Path $out 'Foldvia-server-windows-x64.zip') -Force
-          $checksums = Get-ChildItem $out -Filter '*.zip' | ForEach-Object {
+          $checksums = Get-ChildItem $out -File | Where-Object {
+            $_.Name -match '^(Foldvia-.*\.(zip|exe)|Foldvia-Setup-.*\.exe\.sig)$'
+          } | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
           }
           Set-Content -Path (Join-Path $out 'SHA256SUMS-windows.txt') -Value $checksums -Encoding ascii
       - name: Upload Windows assets to the draft release
         run: |
+          $meta = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($meta.packages | Where-Object { $_.name -eq 'foldvia-client' }).version
           $out = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
           gh release upload $env:GITHUB_REF_NAME `
+            (Join-Path $out "Foldvia-Setup-$version-x64.exe") `
+            (Join-Path $out "Foldvia-Setup-$version-x64.exe.sig") `
             (Join-Path $out 'Foldvia-windows-x64.zip') `
             (Join-Path $out 'Foldvia-server-windows-x64.zip') `
             (Join-Path $out 'SHA256SUMS-windows.txt') --clobber
@@ -163,8 +212,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p artifacts
-          gh release download "$GITHUB_REF_NAME" --dir artifacts --pattern '*.zip' --pattern '*.tar.gz' --clobber
+          gh release download "$GITHUB_REF_NAME" --dir artifacts --pattern '*.zip' --pattern '*.tar.gz' --pattern '*.exe' --pattern '*.sig' --clobber
           cd artifacts
-          sha256sum Foldvia-windows-x64.zip Foldvia-server-windows-x64.zip Foldvia-server-linux-x64.tar.gz > SHA256SUMS.txt
+          sha256sum Foldvia-windows-x64.zip Foldvia-server-windows-x64.zip Foldvia-server-linux-x64.tar.gz Foldvia-Setup-*.exe Foldvia-Setup-*.exe.sig > SHA256SUMS.txt
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest

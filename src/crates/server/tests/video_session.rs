@@ -748,6 +748,7 @@ async fn run_case(
         video::Runtime {
             services: inputs.clone(),
             commands: None,
+            notices: None,
         },
     ));
     video_jobs.spawn(video::run(
@@ -763,6 +764,7 @@ async fn run_case(
         video::Runtime {
             services: inputs,
             commands: Some(media_receiver),
+            notices: None,
         },
     ));
     let started = Instant::now();

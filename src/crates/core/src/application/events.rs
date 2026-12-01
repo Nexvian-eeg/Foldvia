@@ -42,6 +42,7 @@ impl Actor {
                 }
             }
             Event::LanConsent(request) => {
+                let requested = request.permissions;
                 let supported = Permissions {
                     control: cfg!(windows),
                     clipboard: cfg!(windows),
@@ -49,10 +50,13 @@ impl Actor {
                     audio: cfg!(windows),
                 };
                 if self.settings.block_incoming
-                    || !supported.contains(request.permissions)
-                    || request.permissions.audio && !request.permissions.control
+                    || !supported.contains(Permissions {
+                        audio: false,
+                        ..requested
+                    })
+                    || requested.audio && !requested.control
                 {
-                    let _ = request.decision.send(false);
+                    let _ = request.decision.send(None);
                 } else {
                     self.lan_pending.insert(request.session, request);
                 }
@@ -149,14 +153,11 @@ impl Actor {
                 match result {
                     Ok(queue) => {
                         self.snapshot.online = true;
-                        let pending = queue
-                            .offers
-                            .iter()
-                            .map(|offer| offer.authorization.grant.session)
-                            .collect::<HashSet<_>>();
-                        self.pending.retain(|id, o| {
-                            pending.contains(id) && o.authorization.grant.expires_at > unix_time()
-                        });
+                        // The server reports a bounded slice of pending offers per
+                        // poll, so absent offers stay queued locally until they are
+                        // decided or expire instead of disappearing from the UI.
+                        self.pending
+                            .retain(|_, o| o.authorization.grant.expires_at > unix_time());
                         if let Some(node) = self.node.clone() {
                             let current = queue
                                 .paths
@@ -241,19 +242,22 @@ impl Actor {
                                 if self.pending.contains_key(&id) {
                                     continue;
                                 }
-                                // Authorize implemented feature paths, not a stale migration
-                                // profile. Native startup still probes the actual GPU/device.
+                                // Audio is filtered at decision time by the host
+                                // setting, so a requested audio bit alone must
+                                // not reject an otherwise valid desktop session.
+                                let requested = verified.grant().permissions;
                                 let supported = Permissions {
                                     control: cfg!(windows),
                                     clipboard: cfg!(windows),
                                     files: true,
                                     audio: cfg!(windows),
                                 };
-                                if !supported.contains(verified.grant().permissions)
-                                    || verified.grant().permissions == Permissions::default()
+                                if !supported.contains(Permissions {
+                                    audio: false,
+                                    ..requested
+                                }) || requested == Permissions::default()
                                     || self.settings.block_incoming
-                                    || verified.grant().permissions.audio
-                                        && !verified.grant().permissions.control
+                                    || requested.audio && !requested.control
                                 {
                                     let node = node.clone();
                                     self.jobs.spawn(async move {
@@ -484,6 +488,8 @@ impl Actor {
             }
             Event::Ended(id, message, interruption) => {
                 let session = self.sessions.remove(&id);
+                self.resolve_audio_request(id);
+                self.project_audio_requests();
                 self.snapshot.status = message;
                 if interruption.is_some()
                     && let Some(session) = session
@@ -532,9 +538,11 @@ impl Actor {
                 }
             }
             Event::Background(result) => {
+                // Only the LAN consent/credential supervisor reports here; it
+                // says nothing about settings, so never claim a settings result.
                 self.snapshot.status = match result {
-                    Ok(()) => "设置已保存。".into(),
-                    Err(e) => format!("服务设置更新失败：{e}"),
+                    Ok(()) => "局域网服务已重新启动。".into(),
+                    Err(e) => format!("局域网服务已停止：{e}；请点击重新连接。"),
                 }
             }
             Event::Decision(id, foreground, result) => {
@@ -546,6 +554,48 @@ impl Actor {
                     Ok(()) => "请求已处理。".into(),
                     Err(e) => format!("请求处理失败：{e}"),
                 };
+            }
+            Event::AudioNotice(id, notice) => {
+                let Some(session) = self.sessions.get_mut(&id) else {
+                    return;
+                };
+                let device = session.view.device.clone();
+                let incoming = session.view.incoming;
+                let desktop = session.view.desktop;
+                match notice {
+                    crate::video::Notice::AudioRequest => {
+                        if incoming && desktop && !session.view.audio {
+                            self.queue_audio_request(AudioRequestView {
+                                session: id,
+                                title: format!("{device} 请求接收本机系统声音"),
+                            });
+                            self.project_audio_requests();
+                            self.snapshot.status =
+                                format!("{device} 请求接收本机系统声音，等待确认。");
+                        }
+                    }
+                    crate::video::Notice::AudioGranted => {
+                        session.view.audio = true;
+                        session.view.audio_requested = false;
+                        session.view.audio_muted = false;
+                        self.snapshot.status = "对方已允许接收系统声音。".into();
+                    }
+                    crate::video::Notice::AudioDenied => {
+                        // The media runtime already stopped the stream: the view
+                        // must follow, otherwise the UI keeps showing an active
+                        // mute control that no longer reaches any audio path.
+                        session.view.audio_requested = false;
+                        session.view.audio = false;
+                        session.view.audio_muted = false;
+                        self.resolve_audio_request(id);
+                        self.project_audio_requests();
+                        self.snapshot.status = if incoming {
+                            "已停止向对方发送系统声音。".into()
+                        } else {
+                            "对方未允许接收系统声音，可再次请求。".into()
+                        };
+                    }
+                }
             }
             Event::Rotated(foreground, result) => {
                 self.rotating = false;

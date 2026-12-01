@@ -24,6 +24,21 @@ pub enum Command {
         session: SessionId,
         allow: bool,
     },
+    /// A viewer asks the host for system audio during an authorized session.
+    RequestAudio(SessionId),
+    /// The host answers an in-session audio request; the grant is per session.
+    DecideAudio {
+        session: SessionId,
+        allow: bool,
+    },
+    /// The host withdraws audio from a live session.
+    RevokeAudio(SessionId),
+    /// The viewer mutes or restores local playback without changing permission.
+    SetAudioMuted {
+        session: SessionId,
+        muted: bool,
+    },
+    SetVideoPreset(crate::VideoPreset),
     Rotate,
     CopyCode,
     GenerateRecovery {
@@ -81,9 +96,17 @@ pub struct PendingRequest {
     pub device: String,
     pub permissions: Permissions,
 }
+/// Host-side audio consent raised during an already authorized session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioRequestView {
+    pub session: SessionId,
+    pub title: String,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionView {
     pub audio: bool,
+    pub audio_muted: bool,
+    pub audio_requested: bool,
     pub device_id: DeviceId,
     pub connection: ConnectionId,
     pub session: SessionId,
@@ -128,6 +151,7 @@ pub struct Snapshot {
     pub pin: String,
     pub devices: Vec<ManagedDevice>,
     pub pending: Vec<PendingRequest>,
+    pub audio_request: Option<AudioRequestView>,
     pub sessions: Vec<SessionView>,
     pub file_browsers: HashMap<SessionId, FileBrowser>,
 }

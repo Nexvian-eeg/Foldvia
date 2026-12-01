@@ -78,7 +78,7 @@ async fn pair(
     assert_eq!(request.peer.identity, client.node.io.descriptor.identity);
     assert_eq!(request.permissions, permissions);
     host.node.set_blocked(false); // Saving unrelated settings must not cancel consent.
-    request.decision.send(true).unwrap();
+    request.decision.send(Some(request.permissions)).unwrap();
     let (host, client) = (accept.await.unwrap(), connect.await.unwrap());
     assert!(
         host.is_ok() && client.is_ok(),

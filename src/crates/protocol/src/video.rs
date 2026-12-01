@@ -8,7 +8,7 @@ pub enum VideoCodec {
     Av1,
 }
 impl VideoCodec {
-    pub const PREFERENCE: [Self; 2] = [Self::Av1, Self::H264];
+    pub const PREFERENCE: [Self; 2] = [Self::H264, Self::Av1];
     pub fn negotiate(decoders: &[Self]) -> Result<Vec<Self>, ProtocolError> {
         if decoders.is_empty()
             || decoders.len() > Self::PREFERENCE.len()
@@ -115,6 +115,12 @@ pub enum VideoControl {
     AudioRetry {
         generation: u32,
     },
+    /// Viewer asks the host to authorize system audio for this session only.
+    AudioRequest,
+    /// Host accepted an in-session audio request; the viewer may now decode.
+    AudioGrant,
+    /// Host declined an in-session audio request.
+    AudioDenied,
     AudioFailure {
         generation: u32,
         detail: String,

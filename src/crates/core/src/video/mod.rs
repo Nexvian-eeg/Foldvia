@@ -129,13 +129,27 @@ pub struct Services {
     #[cfg(windows)]
     pub audio: crate::audio::AudioHub,
 }
+/// Session-level audio events that need the application's authorization UI.
+/// Audio data itself never crosses this boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    AudioRequest,
+    AudioGranted,
+    AudioDenied,
+}
 pub enum Command {
     RetryAudio,
+    RequestAudio,
+    AllowAudio,
+    DenyAudio,
+    RevokeAudio,
+    SetAudioMuted(bool),
 }
 #[derive(Default)]
 pub struct Runtime {
     pub services: Services,
     pub commands: Option<tokio::sync::mpsc::Receiver<Command>>,
+    pub notices: Option<tokio::sync::mpsc::Sender<Notice>>,
 }
 
 #[cfg(all(test, windows))]

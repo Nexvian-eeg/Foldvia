@@ -295,6 +295,7 @@ mod native {
             }
             let size = self.capture.size();
             let mut selected = None;
+            let mut failures = Vec::new();
             for codec in codecs {
                 let mut config = config(size.0, size.1, request);
                 config.codec = codec;
@@ -303,11 +304,15 @@ mod native {
                         selected = Some((config, encoder));
                         break;
                     }
-                    Err(VideoError::Unsupported(_)) => {}
+                    Err(VideoError::Unsupported(detail)) => {
+                        failures.push(format!("{codec:?}: {detail}"));
+                    }
                     Err(error) => return Err(error.into()),
                 }
             }
-            let (config, encoder) = selected.ok_or("双方没有可配置的硬件编解码格式。")?;
+            let (config, encoder) = selected.ok_or_else(|| {
+                format!("双方没有可配置的硬件编解码格式：{}", failures.join("；"))
+            })?;
             let format = VideoFormat {
                 codec: config.codec,
                 generation,

@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/protocol", "crates/core", "crates/transport", "crates/media", "crates/platform", "crates/server", "crates/client"]
+members = ["crates/protocol", "crates/core", "crates/transport", "crates/media", "crates/platform", "crates/server", "crates/client", "crates/release-tool"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 publish = false

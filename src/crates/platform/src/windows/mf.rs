@@ -87,9 +87,13 @@ pub(super) fn attributes() -> Result<IMFAttributes, VideoError> {
     a.ok_or(VideoError::Contract)
 }
 pub(super) fn enable_low_latency(api: &ICodecAPI) -> Result<(), VideoError> {
+    // Hardware encoders commonly do not implement this optional property; probe
+    // the transform capability instead of treating a missing feature as fatal.
+    let Ok(current) = (unsafe { api.GetValue(&CODECAPI_AVLowLatencyMode) }) else {
+        return Ok(());
+    };
     // Microsoft documents VT_UI4 for its H.264 decoder and VT_BOOL for the
     // general codec property. Query this transform's actual variant contract.
-    let current = unsafe { api.GetValue(&CODECAPI_AVLowLatencyMode)? };
     let enabled = match current.vt() {
         VT_BOOL => VARIANT::from(true),
         VT_UI4 => VARIANT::from(1u32),

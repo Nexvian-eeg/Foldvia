@@ -1,8 +1,8 @@
 //! Application-level update checks and downloads from GitHub Releases.
 //!
 //! This module owns version comparison, release validation, source selection and
-//! download lifecycle. The UI only submits requests and renders the projection;
-//! no executable is installed or started here.
+//! the download lifecycle. Installation is coordinated by the client through the
+//! official Inno Setup package; nothing here starts elevated processes.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -15,7 +15,7 @@ use std::{
 };
 use thiserror::Error;
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     sync::{mpsc, oneshot, watch},
     task::{AbortHandle, JoinSet},
 };
@@ -23,7 +23,18 @@ use tokio::{
 pub const REPOSITORY: &str = "Nexvian-eeg/Foldvia";
 pub const PROJECT_URL: &str = "https://github.com/Nexvian-eeg/Foldvia";
 pub const RELEASES_URL: &str = "https://github.com/Nexvian-eeg/Foldvia/releases";
+/// Portable archive kept on the release page; not used by in-app updates.
 pub const WINDOWS_ASSET: &str = "Foldvia-windows-x64.zip";
+/// In-app updates always install the signed Inno Setup package.
+pub const UPDATE_ASSET_PREFIX: &str = "Foldvia-Setup-";
+pub const UPDATE_ASSET_SUFFIX: &str = "-x64.exe";
+/// Trusted release signing keys. Multiple entries allow key rotation: ship a
+/// client that trusts both the old and new key, then switch the signing key.
+pub const UPDATE_PUBLIC_KEYS: &[&str] =
+    &["5ab2ad6ef93ee442bd1a30a78accebaa2b2a7e86dc1322abc87cb25bdf71ba11"];
+const SIGNATURE_DOMAIN: &[u8] = b"foldvia-update-v1\0";
+const SIGNATURE_LIMIT: u64 = 4096;
+const DOWNLOAD_ATTEMPTS: usize = 3;
 const LATEST_API: &str = "https://api.github.com/repos/Nexvian-eeg/Foldvia/releases/latest";
 const ASSET_PREFIX: &str = "https://github.com/Nexvian-eeg/Foldvia/releases/download/";
 const GH_PROXY: &str = "https://gh-proxy.org/";
@@ -111,6 +122,8 @@ pub struct UpdateView {
     pub release: Option<ReleaseView>,
     pub progress: f32,
     pub downloaded: Option<PathBuf>,
+    /// SHA-256 of the verified installer; re-checked immediately before launch.
+    pub sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -129,6 +142,8 @@ pub enum UpdateError {
     InvalidResponse,
     #[error("更新包完整性校验失败，已拒绝使用。")]
     Integrity,
+    #[error("更新包签名校验失败，已拒绝使用。")]
+    Signature,
     #[error("更新包大小异常，已停止下载。")]
     TooLarge,
     #[error("无法写入更新文件：{0}")]
@@ -241,7 +256,9 @@ fn http_client(https_only: bool) -> Result<reqwest::Client, UpdateError> {
         .user_agent(format!("Foldvia/{}", crate::APP_VERSION))
         .https_only(https_only)
         .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(30))
+        // A total timeout would abort large installer downloads; only stall
+        // detection is required here.
+        .read_timeout(Duration::from_secs(30))
         .redirect(redirects)
         .build()
         .map_err(|_| UpdateError::Unavailable)
@@ -293,16 +310,23 @@ struct AssetInfo {
     digest: Option<String>,
 }
 
+/// The signed installer pair selected for an in-app update.
+#[derive(Clone, Debug)]
+struct InstallerAssets {
+    package: AssetInfo,
+    signature: AssetInfo,
+}
+
 impl ReleaseInfo {
-    fn view(&self, asset: Option<&AssetInfo>) -> ReleaseView {
+    fn view(&self, assets: Option<&InstallerAssets>) -> ReleaseView {
         ReleaseView {
             version: self.version.to_string(),
             name: self.name.clone(),
             notes: self.notes.clone(),
             published: self.published.clone(),
-            size: asset.map_or(0, |a| a.size),
-            asset: asset.map_or_else(String::new, |a| a.name.clone()),
-            downloadable: asset.is_some(),
+            size: assets.map_or(0, |a| a.package.size),
+            asset: assets.map_or_else(String::new, |a| a.package.name.clone()),
+            downloadable: assets.is_some(),
         }
     }
     fn checksums(&self) -> Option<&AssetInfo> {
@@ -316,7 +340,7 @@ impl ReleaseInfo {
 #[derive(Debug)]
 struct Checked {
     release: ReleaseInfo,
-    asset: Option<AssetInfo>,
+    assets: Option<InstallerAssets>,
     route: UpdateSource,
 }
 
@@ -396,16 +420,106 @@ fn validate_release(raw: RawRelease) -> Result<ReleaseInfo, UpdateError> {
     })
 }
 
-fn select_asset(release: &ReleaseInfo, supported: bool) -> Option<AssetInfo> {
-    supported
-        .then(|| {
-            release
-                .assets
-                .iter()
-                .find(|asset| asset.name.eq_ignore_ascii_case(WINDOWS_ASSET) && asset.size > 0)
+fn select_assets(release: &ReleaseInfo, supported: bool) -> Option<InstallerAssets> {
+    if !supported {
+        return None;
+    }
+    let package_name = format!(
+        "{UPDATE_ASSET_PREFIX}{}{UPDATE_ASSET_SUFFIX}",
+        release.version
+    );
+    let package = release
+        .assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case(&package_name) && asset.size > 0)?
+        .clone();
+    let signature_name = format!("{package_name}.sig");
+    let signature = release
+        .assets
+        .iter()
+        .find(|asset| {
+            asset.name.eq_ignore_ascii_case(&signature_name)
+                && asset.size > 0
+                && asset.size <= SIGNATURE_LIMIT
+        })?
+        .clone();
+    Some(InstallerAssets { package, signature })
+}
+
+/// Parses the compiled-in release keys. A malformed entry is ignored; the unit
+/// tests require at least one valid key.
+fn public_keys() -> Vec<[u8; 32]> {
+    UPDATE_PUBLIC_KEYS
+        .iter()
+        .filter_map(|key| hex::decode(key).ok()?.try_into().ok())
+        .collect()
+}
+
+/// The signature binds the release version and the installer digest together,
+/// so an old signed installer cannot be replayed under a newer tag.
+fn signature_message(version: &str, digest: &[u8; 32]) -> Vec<u8> {
+    let mut message = Vec::with_capacity(SIGNATURE_DOMAIN.len() + version.len() + 1 + digest.len());
+    message.extend_from_slice(SIGNATURE_DOMAIN);
+    message.extend_from_slice(version.as_bytes());
+    message.push(0);
+    message.extend_from_slice(digest);
+    message
+}
+
+fn parse_signature(bytes: &[u8]) -> Option<ed25519_dalek::Signature> {
+    let text = std::str::from_utf8(bytes).ok()?.trim();
+    let decoded = hex::decode(text).ok()?;
+    let signature: [u8; 64] = decoded.try_into().ok()?;
+    Some(ed25519_dalek::Signature::from_bytes(&signature))
+}
+
+fn verify_signature(
+    keys: &[[u8; 32]],
+    version: &str,
+    digest: &[u8; 32],
+    signature: Option<ed25519_dalek::Signature>,
+) -> Result<(), UpdateError> {
+    let signature = signature.ok_or(UpdateError::Signature)?;
+    let message = signature_message(version, digest);
+    keys.iter()
+        .any(|key| {
+            ed25519_dalek::VerifyingKey::from_bytes(key)
+                .is_ok_and(|verifying| verifying.verify_strict(&message, &signature).is_ok())
         })
-        .flatten()
-        .cloned()
+        .then_some(())
+        .ok_or(UpdateError::Signature)
+}
+
+/// Re-hashes an installer immediately before it is executed. The digest was
+/// covered by the release signature during download.
+pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), UpdateError> {
+    let expected = expected.trim().to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(UpdateError::Integrity);
+    }
+    let mut file =
+        std::fs::File::open(path).map_err(|error| UpdateError::Storage(error.to_string()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = std::io::Read::read(&mut file, &mut buffer)
+            .map_err(|error| UpdateError::Storage(error.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    (hex::encode(hasher.finalize()) == expected)
+        .then_some(())
+        .ok_or(UpdateError::Integrity)
+}
+
+/// True when `candidate` is a strictly newer stable-ish version than `current`.
+pub fn is_newer_version(candidate: &str, current: &str) -> bool {
+    match (parse_version(candidate), parse_version(current)) {
+        (Some(candidate), Some(current)) => candidate > current,
+        _ => false,
+    }
 }
 
 async fn read_limited(
@@ -455,13 +569,14 @@ async fn fetch_release(
     if release.version <= *current {
         return Ok(Outcome::UpToDate { route: source });
     }
-    let asset = select_asset(&release, endpoints.supported);
-    if let Some(asset) = &asset {
-        endpoints.asset_url(source, &asset.url)?;
+    let assets = select_assets(&release, endpoints.supported);
+    if let Some(assets) = &assets {
+        endpoints.asset_url(source, &assets.package.url)?;
+        endpoints.asset_url(source, &assets.signature.url)?;
     }
     Ok(Outcome::Available(Box::new(Checked {
         release,
-        asset,
+        assets,
         route: source,
     })))
 }
@@ -512,19 +627,6 @@ impl Progress {
     }
 }
 
-struct PartialFile {
-    path: PathBuf,
-    keep: bool,
-}
-
-impl Drop for PartialFile {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
 async fn fetch_checksum(
     client: &reqwest::Client,
     endpoints: &Endpoints,
@@ -562,17 +664,13 @@ async fn fetch_checksum(
     Err(UpdateError::Integrity)
 }
 
-async fn download_once(
+async fn fetch_signature(
     client: &reqwest::Client,
     endpoints: &Endpoints,
     source: UpdateSource,
-    release: &ReleaseInfo,
-    asset: &AssetInfo,
-    directory: &Path,
-    progress: &Progress,
-) -> Result<(PathBuf, UpdateSource), UpdateError> {
-    let expected = fetch_checksum(client, endpoints, source, release, asset).await?;
-    let url = endpoints.asset_url(source, &asset.url)?;
+    assets: &InstallerAssets,
+) -> Result<ed25519_dalek::Signature, UpdateError> {
+    let url = endpoints.asset_url(source, &assets.signature.url)?;
     let response = client
         .get(url)
         .send()
@@ -581,9 +679,138 @@ async fn download_once(
     if !response.status().is_success() {
         return Err(UpdateError::from_status(response.status()));
     }
+    let body = read_limited(response, SIGNATURE_LIMIT as usize).await?;
+    parse_signature(&body).ok_or(UpdateError::Signature)
+}
+
+async fn hash_file(path: &Path) -> Result<[u8; 32], UpdateError> {
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|e| UpdateError::Storage(e.to_string()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(|e| UpdateError::Storage(e.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+async fn remove_file(path: &Path) {
+    let _ = tokio::fs::remove_file(path).await;
+}
+
+/// Parses `Content-Range: bytes <start>-<end>/<total>` for a resumed request.
+fn parse_content_range(value: &str, expected_start: u64, size: u64) -> bool {
+    let Some(rest) = value.strip_prefix("bytes ") else {
+        return false;
+    };
+    let Some((range, total)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some((start, end)) = range.split_once('-') else {
+        return false;
+    };
+    let (Ok(start), Ok(end), Ok(total)) = (
+        start.trim().parse::<u64>(),
+        end.trim().parse::<u64>(),
+        total.trim().parse::<u64>(),
+    ) else {
+        return false;
+    };
+    start == expected_start && end < total && total == size
+}
+
+/// Everything a download attempt needs beyond the route that serves it.
+struct DownloadJob<'a> {
+    client: &'a reqwest::Client,
+    endpoints: &'a Endpoints,
+    release: &'a ReleaseInfo,
+    assets: &'a InstallerAssets,
+    directory: &'a Path,
+    progress: &'a Progress,
+    keys: &'a [[u8; 32]],
+}
+
+async fn download_once(
+    job: &DownloadJob<'_>,
+    source: UpdateSource,
+) -> Result<(PathBuf, String, UpdateSource), UpdateError> {
+    let asset = &job.assets.package;
+    let version = job.release.version.to_string();
+    let expected = fetch_checksum(job.client, job.endpoints, source, job.release, asset).await?;
+    tokio::fs::create_dir_all(job.directory)
+        .await
+        .map_err(|e| UpdateError::Storage(e.to_string()))?;
+    let final_path = job.directory.join(&asset.name);
+    let part_path = job.directory.join(format!(".{}.part", asset.name));
+
+    // Reuse a complete installer when it is still valid, so repeated checks do
+    // not redownload the package.
+    if let Ok(metadata) = tokio::fs::metadata(&final_path).await
+        && metadata.len() == asset.size
+    {
+        let digest = hash_file(&final_path).await?;
+        if hex::encode(digest) == expected {
+            let signature = fetch_signature(job.client, job.endpoints, source, job.assets).await?;
+            verify_signature(job.keys, &version, &digest, Some(signature))?;
+            job.progress.done.store(asset.size, Ordering::Relaxed);
+            job.progress.total.store(asset.size, Ordering::Relaxed);
+            return Ok((final_path, hex::encode(digest), source));
+        }
+        remove_file(&final_path).await;
+    }
+
+    let mut existing = tokio::fs::metadata(&part_path)
+        .await
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    if existing >= asset.size {
+        remove_file(&part_path).await;
+        existing = 0;
+    }
+
+    let url = job.endpoints.asset_url(source, &asset.url)?;
+    let mut request = job.client.get(url);
+    if existing > 0 {
+        request = request.header(reqwest::header::RANGE, format!("bytes={existing}-"));
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|e| UpdateError::from_reqwest(&e))?;
+    let status = response.status();
+    if existing > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT {
+        let valid = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| parse_content_range(value, existing, asset.size));
+        if !valid {
+            remove_file(&part_path).await;
+            return Err(UpdateError::Network);
+        }
+    } else if existing > 0 && status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        remove_file(&part_path).await;
+        return Err(UpdateError::Network);
+    } else if existing > 0 && status.is_success() {
+        // The server ignored the range request; restart from zero.
+        remove_file(&part_path).await;
+        existing = 0;
+    }
+    if !status.is_success() {
+        return Err(UpdateError::from_status(status));
+    }
+    let remaining = asset.size - existing;
     if response
         .content_length()
-        .is_some_and(|length| length != asset.size)
+        .is_some_and(|length| length != remaining)
     {
         return Err(UpdateError::TooLarge);
     }
@@ -593,30 +820,44 @@ async fn download_once(
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("text/"))
     {
+        remove_file(&part_path).await;
         return Err(UpdateError::InvalidResponse);
     }
-    tokio::fs::create_dir_all(directory)
-        .await
-        .map_err(|e| UpdateError::Storage(e.to_string()))?;
-    let final_path = directory.join(&asset.name);
-    let part_path = directory.join(format!(".{}.part", asset.name));
-    if tokio::fs::try_exists(&part_path).await.unwrap_or(false) {
-        let _ = tokio::fs::remove_file(&part_path).await;
-    }
-    let mut partial = PartialFile {
-        path: part_path.clone(),
-        keep: false,
-    };
-    progress.done.store(0, Ordering::Relaxed);
-    progress.total.store(asset.size, Ordering::Relaxed);
-    let mut file = tokio::fs::File::create(&part_path)
-        .await
-        .map_err(|e| UpdateError::Storage(e.to_string()))?;
+
+    job.progress.done.store(existing, Ordering::Relaxed);
+    job.progress.total.store(asset.size, Ordering::Relaxed);
     let mut hasher = Sha256::new();
-    let mut written = 0u64;
     let mut magic = [0u8; 4];
     let mut magic_len = 0usize;
+    if existing > 0 {
+        let mut resumed = tokio::fs::File::open(&part_path)
+            .await
+            .map_err(|e| UpdateError::Storage(e.to_string()))?;
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            let read = resumed
+                .read(&mut buffer)
+                .await
+                .map_err(|e| UpdateError::Storage(e.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            if magic_len < magic.len() {
+                let copy = (magic.len() - magic_len).min(read);
+                magic[magic_len..magic_len + copy].copy_from_slice(&buffer[..copy]);
+                magic_len += copy;
+            }
+            hasher.update(&buffer[..read]);
+        }
+    }
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&part_path)
+        .await
+        .map_err(|e| UpdateError::Storage(e.to_string()))?;
     let mut response = response;
+    let mut written = existing;
     while let Some(chunk) = response
         .chunk()
         .await
@@ -624,6 +865,7 @@ async fn download_once(
     {
         written = written.saturating_add(chunk.len() as u64);
         if written > DOWNLOAD_LIMIT || written > asset.size {
+            remove_file(&part_path).await;
             return Err(UpdateError::TooLarge);
         }
         if magic_len < magic.len() {
@@ -635,53 +877,131 @@ async fn download_once(
         file.write_all(&chunk)
             .await
             .map_err(|e| UpdateError::Storage(e.to_string()))?;
-        progress.done.store(written, Ordering::Relaxed);
+        job.progress.done.store(written, Ordering::Relaxed);
     }
     file.flush()
         .await
         .map_err(|e| UpdateError::Storage(e.to_string()))?;
     drop(file);
-    if written != asset.size || !magic.starts_with(b"PK\x03\x04") {
+    if written != asset.size || !magic.starts_with(b"MZ") {
+        remove_file(&part_path).await;
         return Err(UpdateError::Integrity);
     }
-    let actual = hex::encode(hasher.finalize());
-    if actual != expected {
+    let digest: [u8; 32] = hasher.finalize().into();
+    if hex::encode(digest) != expected {
+        remove_file(&part_path).await;
         return Err(UpdateError::Integrity);
     }
+    let signature = fetch_signature(job.client, job.endpoints, source, job.assets).await?;
+    verify_signature(job.keys, &version, &digest, Some(signature))?;
     if tokio::fs::try_exists(&final_path).await.unwrap_or(false) {
-        tokio::fs::remove_file(&final_path)
-            .await
-            .map_err(|e| UpdateError::Storage(e.to_string()))?;
+        remove_file(&final_path).await;
     }
     tokio::fs::rename(&part_path, &final_path)
         .await
         .map_err(|e| UpdateError::Storage(e.to_string()))?;
-    partial.keep = true;
-    Ok((final_path, source))
+    Ok((final_path, hex::encode(digest), source))
 }
 
 async fn download(
-    client: &reqwest::Client,
-    endpoints: &Endpoints,
+    job: &DownloadJob<'_>,
     source: UpdateSource,
-    release: &ReleaseInfo,
-    asset: &AssetInfo,
-    directory: &Path,
-    progress: &Progress,
-) -> Result<(PathBuf, UpdateSource), UpdateError> {
+) -> Result<(PathBuf, String, UpdateSource), UpdateError> {
     let mut last = UpdateError::Unavailable;
     for route in routes(source) {
-        match download_once(
-            client, endpoints, *route, release, asset, directory, progress,
-        )
-        .await
-        {
-            Ok(result) => return Ok(result),
-            Err(error) if error.retryable() => last = error,
-            Err(error) => return Err(error),
+        for attempt in 0..DOWNLOAD_ATTEMPTS {
+            match download_once(job, *route).await {
+                Ok(result) => return Ok(result),
+                Err(error) if error.retryable() && attempt + 1 < DOWNLOAD_ATTEMPTS => {
+                    last = error;
+                    tokio::time::sleep(Duration::from_millis(300 * (attempt as u64 + 1))).await;
+                }
+                Err(error) if error.retryable() => {
+                    last = error;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
     Err(last)
+}
+
+/// Written before an elevated silent install starts, so the next launch can
+/// distinguish a successful upgrade from a cancelled or failed one.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingUpdate {
+    pub version: String,
+    pub setup: PathBuf,
+    pub log: PathBuf,
+    pub started_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingOutcome {
+    None,
+    Updated { version: String },
+    Failed { version: String },
+}
+
+pub fn pending_path(root: &Path) -> PathBuf {
+    root.join("updates").join("pending.json")
+}
+
+pub fn write_pending(root: &Path, pending: &PendingUpdate) -> Result<(), UpdateError> {
+    let path = pending_path(root);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| UpdateError::Storage(e.to_string()))?;
+    }
+    let data = serde_json::to_vec_pretty(pending).map_err(|_| UpdateError::InvalidResponse)?;
+    let temporary = path.with_extension("json.new");
+    std::fs::write(&temporary, data).map_err(|e| UpdateError::Storage(e.to_string()))?;
+    std::fs::rename(&temporary, &path).map_err(|e| UpdateError::Storage(e.to_string()))
+}
+
+pub fn read_pending(root: &Path) -> Option<PendingUpdate> {
+    let data = std::fs::read(pending_path(root)).ok()?;
+    serde_json::from_slice(&data).ok()
+}
+
+pub fn clear_pending(root: &Path) {
+    let _ = std::fs::remove_file(pending_path(root));
+}
+
+/// Deletes downloaded installers after a confirmed upgrade.
+pub fn cleanup_versions(root: &Path) {
+    let updates = root.join("updates");
+    let Ok(entries) = std::fs::read_dir(&updates) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+pub fn reconcile_pending(root: &Path, current: &str) -> PendingOutcome {
+    let Some(pending) = read_pending(root) else {
+        return PendingOutcome::None;
+    };
+    let (Some(target), Some(current)) = (parse_version(&pending.version), parse_version(current))
+    else {
+        clear_pending(root);
+        return PendingOutcome::None;
+    };
+    if current >= target {
+        clear_pending(root);
+        cleanup_versions(root);
+        PendingOutcome::Updated {
+            version: pending.version,
+        }
+    } else {
+        PendingOutcome::Failed {
+            version: pending.version,
+        }
+    }
 }
 
 enum Request {
@@ -694,7 +1014,10 @@ enum Request {
 }
 
 enum Event {
-    Checked(Box<Checked>),
+    Checked {
+        checked: Box<Checked>,
+        manual: bool,
+    },
     UpToDate {
         route: UpdateSource,
     },
@@ -703,7 +1026,7 @@ enum Event {
         error: UpdateError,
         route: UpdateSource,
     },
-    Downloaded(Result<(PathBuf, UpdateSource), UpdateError>),
+    Downloaded(Result<(PathBuf, String, UpdateSource), UpdateError>),
 }
 
 #[derive(Clone)]
@@ -740,6 +1063,8 @@ pub fn start(
     source: UpdateSource,
     automatic: bool,
 ) -> (Handle, watch::Receiver<UpdateView>) {
+    let keys = public_keys();
+    assert!(!keys.is_empty(), "compiled update signing key");
     start_with(
         root,
         current,
@@ -747,6 +1072,7 @@ pub fn start(
         automatic,
         Endpoints::production(),
         true,
+        keys,
     )
 }
 
@@ -757,6 +1083,7 @@ fn start_with(
     automatic: bool,
     endpoints: Endpoints,
     https_only: bool,
+    keys: Vec<[u8; 32]>,
 ) -> (Handle, watch::Receiver<UpdateView>) {
     let view = UpdateView {
         source,
@@ -767,6 +1094,7 @@ fn start_with(
         release: None,
         progress: 0.0,
         downloaded: None,
+        sha256: None,
     };
     let (views, receiver) = watch::channel(view.clone());
     let (commands, requests) = mpsc::channel(8);
@@ -775,6 +1103,7 @@ fn start_with(
             root,
             endpoints,
             https_only,
+            keys,
             current: parse_version(current).unwrap_or_else(|| semver::Version::new(0, 0, 0)),
             automatic,
             view,
@@ -783,7 +1112,7 @@ fn start_with(
             jobs: JoinSet::new(),
             task: None,
             release: None,
-            asset: None,
+            assets: None,
             progress: Arc::new(Progress::default()),
             last_reported: -1.0,
         }
@@ -796,6 +1125,7 @@ struct Service {
     root: PathBuf,
     endpoints: Endpoints,
     https_only: bool,
+    keys: Vec<[u8; 32]>,
     current: semver::Version,
     automatic: bool,
     view: UpdateView,
@@ -804,7 +1134,7 @@ struct Service {
     jobs: JoinSet<Event>,
     task: Option<AbortHandle>,
     release: Option<ReleaseInfo>,
-    asset: Option<AssetInfo>,
+    assets: Option<InstallerAssets>,
     progress: Arc<Progress>,
     last_reported: f32,
 }
@@ -842,7 +1172,7 @@ impl Service {
                 Some(result) = self.jobs.join_next(), if !self.jobs.is_empty() => {
                     self.task = None;
                     match result {
-                        Ok(event) => self.event(event),
+                        Ok(event) => self.event(&client, event),
                         Err(error) if !error.is_cancelled() => {
                             self.view.phase = Phase::Failed;
                             self.view.message = format!("更新任务异常结束：{error}");
@@ -896,46 +1226,18 @@ impl Service {
                 }
                 self.check(client, manual);
             }
-            Request::Download => {
-                let (Some(release), Some(asset)) = (self.release.clone(), self.asset.clone())
-                else {
-                    self.view.phase = Phase::Available;
-                    self.view.message = "当前没有可下载的更新包。".into();
-                    self.publish();
-                    return;
-                };
-                if self.task.is_some() {
-                    self.view.message = "已有更新任务正在进行。".into();
-                    self.publish();
-                    return;
-                }
-                self.view.phase = Phase::Downloading;
-                self.view.progress = 0.0;
-                self.view.message = "正在下载更新包…".into();
-                self.view.downloaded = None;
-                self.progress = Arc::new(Progress::default());
-                self.last_reported = -1.0;
-                let client = client.clone();
-                let endpoints = self.endpoints.clone();
-                let source = self.view.source;
-                let directory = self.root.join("updates").join(release.version.to_string());
-                let progress = self.progress.clone();
-                let task = self.jobs.spawn(async move {
-                    Event::Downloaded(
-                        download(
-                            &client, &endpoints, source, &release, &asset, &directory, &progress,
-                        )
-                        .await,
-                    )
-                });
-                self.task = Some(task);
-                self.publish();
-            }
+            Request::Download => self.begin_download(client),
             Request::Cancel => {
                 if self.view.phase != Phase::Downloading {
                     return;
                 }
                 self.abort_tasks();
+                if let (Some(release), Some(assets)) = (self.release.as_ref(), self.assets.as_ref())
+                {
+                    let directory = self.root.join("updates").join(release.version.to_string());
+                    let part = directory.join(format!(".{}.part", assets.package.name));
+                    let _ = std::fs::remove_file(part);
+                }
                 self.view.phase = Phase::Available;
                 self.view.progress = 0.0;
                 self.view.message = "已取消下载。".into();
@@ -967,7 +1269,7 @@ impl Service {
         let task = self.jobs.spawn(async move {
             match check(&client, &endpoints, source, &current).await {
                 Ok(Outcome::UpToDate { route }) => Event::UpToDate { route },
-                Ok(Outcome::Available(checked)) => Event::Checked(checked),
+                Ok(Outcome::Available(checked)) => Event::Checked { checked, manual },
                 Err(failure) => Event::CheckFailed {
                     manual,
                     error: failure.error,
@@ -979,18 +1281,61 @@ impl Service {
         self.publish();
     }
 
-    fn event(&mut self, event: Event) {
+    fn begin_download(&mut self, client: &reqwest::Client) {
+        let (Some(release), Some(assets)) = (self.release.clone(), self.assets.clone()) else {
+            self.view.phase = Phase::Available;
+            self.view.message = "当前没有可下载的更新包。".into();
+            self.publish();
+            return;
+        };
+        if self.task.is_some() {
+            self.view.message = "已有更新任务正在进行。".into();
+            self.publish();
+            return;
+        }
+        self.view.phase = Phase::Downloading;
+        self.view.progress = 0.0;
+        self.view.message = "正在下载更新包…".into();
+        self.view.downloaded = None;
+        self.view.sha256 = None;
+        self.progress = Arc::new(Progress::default());
+        self.last_reported = -1.0;
+        let client = client.clone();
+        let endpoints = self.endpoints.clone();
+        let source = self.view.source;
+        let directory = self.root.join("updates").join(release.version.to_string());
+        let progress = self.progress.clone();
+        let keys = self.keys.clone();
+        let task = self.jobs.spawn(async move {
+            let job = DownloadJob {
+                client: &client,
+                endpoints: &endpoints,
+                release: &release,
+                assets: &assets,
+                directory: &directory,
+                progress: &progress,
+                keys: &keys,
+            };
+            Event::Downloaded(download(&job, source).await)
+        });
+        self.task = Some(task);
+        self.publish();
+    }
+
+    fn event(&mut self, client: &reqwest::Client, event: Event) {
+        let mut auto_download = false;
         match event {
-            Event::Checked(checked) => {
+            Event::Checked { checked, manual } => {
                 let checked = *checked;
                 self.release = Some(checked.release.clone());
-                self.asset = checked.asset.clone();
+                self.assets = checked.assets.clone();
                 self.view.route = Some(checked.route);
-                self.view.release = Some(checked.release.view(checked.asset.as_ref()));
+                self.view.release = Some(checked.release.view(checked.assets.as_ref()));
                 self.view.phase = Phase::Available;
                 self.view.progress = 0.0;
                 self.view.downloaded = None;
-                self.view.message = if checked.asset.is_some() {
+                self.view.sha256 = None;
+                self.view.message = if checked.assets.is_some() {
                     format!("发现新版本 {}。", checked.release.version)
                 } else {
                     format!(
@@ -998,14 +1343,16 @@ impl Service {
                         checked.release.version
                     )
                 };
+                auto_download = !manual && self.automatic && checked.assets.is_some();
             }
             Event::UpToDate { route } => {
                 self.view.phase = Phase::UpToDate;
                 self.view.route = Some(route);
                 self.view.message = format!("已是最新版本（{}）。", self.view.current);
                 self.view.release = None;
+                self.view.sha256 = None;
                 self.release = None;
-                self.asset = None;
+                self.assets = None;
             }
             Event::CheckFailed {
                 manual,
@@ -1025,24 +1372,30 @@ impl Service {
                     self.view.message.clear();
                 }
                 self.view.release = None;
+                self.view.sha256 = None;
                 self.release = None;
-                self.asset = None;
+                self.assets = None;
             }
             Event::Downloaded(result) => match result {
-                Ok((path, route)) => {
+                Ok((path, sha256, route)) => {
                     self.view.phase = Phase::Downloaded;
                     self.view.route = Some(route);
                     self.view.progress = 1.0;
                     self.view.message =
-                        "更新包已下载并通过 SHA-256 完整性校验，请手动运行安装包。".into();
+                        "更新包已下载并通过 SHA-256 与 Ed25519 校验，可以重启安装。".into();
                     self.view.downloaded = Some(path);
+                    self.view.sha256 = Some(sha256);
                 }
                 Err(error) => {
                     self.view.phase = Phase::Available;
                     self.view.progress = 0.0;
                     self.view.message = error.to_string();
+                    self.view.sha256 = None;
                 }
             },
+        }
+        if auto_download && self.task.is_none() {
+            self.begin_download(client);
         }
     }
 }
@@ -1062,6 +1415,7 @@ mod tests {
         body: Vec<u8>,
         delay: Option<Duration>,
         location: Option<&'static str>,
+        headers: Vec<(String, String)>,
     }
 
     impl Response {
@@ -1072,6 +1426,7 @@ mod tests {
                 body: body.as_bytes().to_vec(),
                 delay: None,
                 location: None,
+                headers: Vec::new(),
             }
         }
         fn bytes(content_type: &'static str, body: Vec<u8>, delay: Option<Duration>) -> Self {
@@ -1081,6 +1436,7 @@ mod tests {
                 body,
                 delay,
                 location: None,
+                headers: Vec::new(),
             }
         }
         fn status(status: u16) -> Self {
@@ -1090,6 +1446,7 @@ mod tests {
                 body: Vec::new(),
                 delay: None,
                 location: None,
+                headers: Vec::new(),
             }
         }
         fn redirect(location: &'static str) -> Self {
@@ -1099,6 +1456,20 @@ mod tests {
                 body: Vec::new(),
                 delay: None,
                 location: Some(location),
+                headers: Vec::new(),
+            }
+        }
+        fn range(start: u64, total: u64, body: Vec<u8>) -> Self {
+            Self {
+                status: 206,
+                content_type: "application/octet-stream",
+                body,
+                delay: None,
+                location: None,
+                headers: vec![(
+                    "Content-Range".into(),
+                    format!("bytes {start}-{}/{total}", total.saturating_sub(1)),
+                )],
             }
         }
     }
@@ -1151,8 +1522,13 @@ mod tests {
                         .location
                         .map(|value| format!("Location: {value}\r\n"))
                         .unwrap_or_default();
+                    let extra = response
+                        .headers
+                        .iter()
+                        .map(|(name, value)| format!("{name}: {value}\r\n"))
+                        .collect::<String>();
                     let head = format!(
-                        "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n{location}Connection: close\r\n\r\n",
+                        "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n{location}{extra}Connection: close\r\n\r\n",
                         response.status,
                         response.content_type,
                         response.body.len()
@@ -1190,7 +1566,32 @@ mod tests {
         hex::encode(Sha256::digest(data))
     }
 
-    fn release_json(base: &str, version: &str, sha: &str, size: usize) -> String {
+    fn test_key() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])
+    }
+
+    fn test_public_key() -> [u8; 32] {
+        test_key().verifying_key().to_bytes()
+    }
+
+    fn signature_hex(key: &ed25519_dalek::SigningKey, version: &str, body: &[u8]) -> String {
+        use ed25519_dalek::Signer;
+        let digest: [u8; 32] = Sha256::digest(body).into();
+        hex::encode(key.sign(&signature_message(version, &digest)).to_bytes())
+    }
+
+    fn setup_name(version: &str) -> String {
+        format!("{UPDATE_ASSET_PREFIX}{version}{UPDATE_ASSET_SUFFIX}")
+    }
+
+    fn release_json(
+        base: &str,
+        version: &str,
+        sha: &str,
+        size: usize,
+        signature_size: usize,
+    ) -> String {
+        let package = setup_name(version);
         format!(
             r#"{{
                 "tag_name":"v{version}",
@@ -1202,35 +1603,74 @@ mod tests {
                 "full_name":"Nexvian-eeg/Foldvia",
                 "assets":[
                     {{
-                        "name":"Foldvia-windows-x64.zip",
+                        "name":"{package}",
                         "size":{size},
-                        "browser_download_url":"{base}/releases/download/v{version}/Foldvia-windows-x64.zip",
+                        "browser_download_url":"{base}/releases/download/v{version}/{package}",
                         "digest":"sha256:{sha}"
+                    }},
+                    {{
+                        "name":"{package}.sig",
+                        "size":{signature_size},
+                        "browser_download_url":"{base}/releases/download/v{version}/{package}.sig"
                     }}
                 ]
             }}"#
         )
     }
 
-    /// Serves a release document whose asset points at this fixture and returns
-    /// the package bytes for every non-API request.
+    /// Serves a release document whose installer and signature point at this
+    /// fixture and returns the package bytes for every non-API request.
     async fn package_fixture(version: &str, body: Vec<u8>, delay: Option<Duration>) -> Fixture {
         let base_state = Arc::new(Mutex::new(String::new()));
         let base_for_handler = base_state.clone();
         let body_for_handler = body.clone();
         let sha = digest(&body);
+        let signature = signature_hex(&test_key(), version, &body);
+        let signature_size = signature.len();
         let version = version.to_string();
         let fixture = fixture(Arc::new(move |path| {
             if path.contains("/api/") {
                 let base = base_for_handler.lock().unwrap().clone();
-                Response::json(&release_json(&base, &version, &sha, body_for_handler.len()))
+                Response::json(&release_json(
+                    &base,
+                    &version,
+                    &sha,
+                    body_for_handler.len(),
+                    signature_size,
+                ))
+            } else if path.ends_with(".sig") {
+                Response::bytes(
+                    "application/octet-stream",
+                    signature.clone().into_bytes(),
+                    None,
+                )
             } else {
-                Response::bytes("application/zip", body_for_handler.clone(), delay)
+                Response::bytes("application/octet-stream", body_for_handler.clone(), delay)
             }
         }))
         .await;
         *base_state.lock().unwrap() = fixture.base.clone();
         fixture
+    }
+
+    async fn run_download(
+        client: &reqwest::Client,
+        endpoints: &Endpoints,
+        checked: &Checked,
+        directory: &Path,
+        progress: &Progress,
+        keys: &[[u8; 32]],
+    ) -> Result<(PathBuf, String, UpdateSource), UpdateError> {
+        let job = DownloadJob {
+            client,
+            endpoints,
+            release: &checked.release,
+            assets: checked.assets.as_ref().expect("installer assets"),
+            directory,
+            progress,
+            keys,
+        };
+        download(&job, UpdateSource::GitHub).await
     }
 
     #[test]
@@ -1297,7 +1737,7 @@ mod tests {
 
     #[tokio::test]
     async fn official_and_proxy_checks_find_new_versions() {
-        let body = b"PK\x03\x04hello".to_vec();
+        let body = b"MZ\x90\x00hello".to_vec();
         let fixture = package_fixture("9.9.9", body, None).await;
         let client = http_client(false).unwrap();
         for source in [UpdateSource::GitHub, UpdateSource::GhProxy] {
@@ -1313,7 +1753,7 @@ mod tests {
                 panic!("expected an available release");
             };
             assert_eq!(checked.release.version.to_string(), "9.9.9");
-            assert!(checked.asset.is_some());
+            assert!(checked.assets.is_some());
             assert_eq!(checked.route, source);
         }
         assert!(
@@ -1330,14 +1770,21 @@ mod tests {
     async fn auto_mode_falls_back_to_proxy_when_official_is_unavailable() {
         let base_state = Arc::new(Mutex::new(String::new()));
         let base_for_handler = base_state.clone();
-        let body = b"PK\x03\x04hello".to_vec();
+        let body = b"MZ\x90\x00hello".to_vec();
         let sha = digest(&body);
+        let signature_size = signature_hex(&test_key(), "9.9.9", &body).len();
         let fixture = fixture(Arc::new(move |path| {
             let base = base_for_handler.lock().unwrap().clone();
             if path.contains("/api/") && !path.contains("/proxy/") {
                 Response::status(503)
             } else {
-                Response::json(&release_json(&base, "9.9.9", &sha, body.len()))
+                Response::json(&release_json(
+                    &base,
+                    "9.9.9",
+                    &sha,
+                    body.len(),
+                    signature_size,
+                ))
             }
         }))
         .await;
@@ -1408,9 +1855,10 @@ mod tests {
 
     #[tokio::test]
     async fn download_verifies_digest_and_rejects_tampering() {
-        let body = b"PK\x03\x04hello".to_vec();
+        let body = b"MZ\x90\x00hello".to_vec();
         let package = package_fixture("9.9.9", body.clone(), None).await;
         let client = http_client(false).unwrap();
+        let keys = [test_public_key()];
         let Outcome::Available(checked) = check(
             &client,
             &package.endpoints,
@@ -1423,25 +1871,27 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let progress = Progress::default();
-        let (path, route) = download(
+        let (path, sha256, route) = run_download(
             &client,
             &package.endpoints,
-            UpdateSource::GitHub,
-            &checked.release,
-            checked.asset.as_ref().unwrap(),
+            &checked,
             directory.path(),
             &progress,
+            &keys,
         )
         .await
         .unwrap();
         assert_eq!(route, UpdateSource::GitHub);
+        assert_eq!(sha256, digest(&body));
         assert_eq!(std::fs::read(&path).unwrap(), body);
         assert_eq!(progress.ratio(), 1.0);
 
         let base_state = Arc::new(Mutex::new(String::new()));
         let base_for_handler = base_state.clone();
-        let tampered_body = b"PK\x03\x04different".to_vec();
+        let tampered_body = b"MZ\x90\x00different".to_vec();
         let served_body = tampered_body.clone();
+        let signature = signature_hex(&test_key(), "9.9.9", &tampered_body);
+        let signature_size = signature.len();
         let tampered = fixture(Arc::new(move |path| {
             if path.contains("/api/") {
                 let base = base_for_handler.lock().unwrap().clone();
@@ -1450,9 +1900,16 @@ mod tests {
                     "9.9.9",
                     &"0".repeat(64),
                     served_body.len(),
+                    signature_size,
                 ))
+            } else if path.ends_with(".sig") {
+                Response::bytes(
+                    "application/octet-stream",
+                    signature.clone().into_bytes(),
+                    None,
+                )
             } else {
-                Response::bytes("application/zip", tampered_body.clone(), None)
+                Response::bytes("application/octet-stream", tampered_body.clone(), None)
             }
         }))
         .await;
@@ -1468,14 +1925,13 @@ mod tests {
             panic!("expected a release");
         };
         let directory = tempfile::tempdir().unwrap();
-        let error = download(
+        let error = run_download(
             &client,
             &tampered.endpoints,
-            UpdateSource::GitHub,
-            &checked.release,
-            checked.asset.as_ref().unwrap(),
+            &checked,
             directory.path(),
             &Progress::default(),
+            &keys,
         )
         .await
         .unwrap_err();
@@ -1484,7 +1940,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn download_rejects_non_zip_payloads() {
+    async fn download_rejects_non_executable_payloads() {
         let fixture = package_fixture("9.9.9", b"<html>not a package</html>".to_vec(), None).await;
         let client = http_client(false).unwrap();
         let Outcome::Available(checked) = check(
@@ -1498,14 +1954,13 @@ mod tests {
             panic!("expected a release");
         };
         let directory = tempfile::tempdir().unwrap();
-        let error = download(
+        let error = run_download(
             &client,
             &fixture.endpoints,
-            UpdateSource::GitHub,
-            &checked.release,
-            checked.asset.as_ref().unwrap(),
+            &checked,
             directory.path(),
             &Progress::default(),
+            &[test_public_key()],
         )
         .await
         .unwrap_err();
@@ -1515,7 +1970,7 @@ mod tests {
 
     #[tokio::test]
     async fn service_reports_up_to_date() {
-        let fixture = package_fixture("0.1.0", b"PK\x03\x04hello".to_vec(), None).await;
+        let fixture = package_fixture("0.1.0", b"MZ\x90\x00hello".to_vec(), None).await;
         let directory = tempfile::tempdir().unwrap();
         let (handle, views) = start_with(
             directory.path().to_path_buf(),
@@ -1524,6 +1979,7 @@ mod tests {
             false,
             fixture.endpoints.clone(),
             false,
+            vec![test_public_key()],
         );
         assert!(handle.check(true));
         wait_for(&views, |view| view.phase == Phase::UpToDate).await;
@@ -1532,12 +1988,12 @@ mod tests {
 
     #[tokio::test]
     async fn service_download_flow_and_cancel() {
-        let fixture = package_fixture(
-            "9.9.9",
-            vec![7; 512 * 1024],
-            Some(Duration::from_millis(15)),
-        )
-        .await;
+        let body = {
+            let mut body = vec![7; 512 * 1024];
+            body[..2].copy_from_slice(b"MZ");
+            body
+        };
+        let fixture = package_fixture("9.9.9", body, Some(Duration::from_millis(15))).await;
         let directory = tempfile::tempdir().unwrap();
         let (handle, views) = start_with(
             directory.path().to_path_buf(),
@@ -1546,6 +2002,7 @@ mod tests {
             false,
             fixture.endpoints.clone(),
             false,
+            vec![test_public_key()],
         );
         assert!(handle.check(true));
         wait_for(&views, |view| view.phase == Phase::Available).await;
@@ -1562,10 +2019,375 @@ mod tests {
                 .path()
                 .join("updates")
                 .join("9.9.9")
-                .join(WINDOWS_ASSET)
+                .join(setup_name("9.9.9"))
+                .exists()
+        );
+        assert!(
+            !directory
+                .path()
+                .join("updates")
+                .join("9.9.9")
+                .join(format!(".{}.part", setup_name("9.9.9")))
                 .exists()
         );
         assert!(handle.shutdown().await);
+    }
+
+    #[tokio::test]
+    async fn missing_signature_asset_disables_the_update_package() {
+        let base_state = Arc::new(Mutex::new(String::new()));
+        let base_for_handler = base_state.clone();
+        let body = b"MZ\x90\x00hello".to_vec();
+        let sha = digest(&body);
+        let size = body.len();
+        let fixture = fixture(Arc::new(move |path| {
+            if path.contains("/api/") {
+                let base = base_for_handler.lock().unwrap().clone();
+                Response::json(&format!(
+                    r#"{{
+                        "tag_name":"v9.9.9","name":"Foldvia 9.9.9","body":"","draft":false,
+                        "prerelease":false,"full_name":"Nexvian-eeg/Foldvia",
+                        "assets":[{{
+                            "name":"{}","size":{size},
+                            "browser_download_url":"{base}/releases/download/v9.9.9/{}",
+                            "digest":"sha256:{sha}"
+                        }}]
+                    }}"#,
+                    setup_name("9.9.9"),
+                    setup_name("9.9.9")
+                ))
+            } else {
+                Response::bytes("application/octet-stream", body.clone(), None)
+            }
+        }))
+        .await;
+        *base_state.lock().unwrap() = fixture.base.clone();
+        let client = http_client(false).unwrap();
+        let Outcome::Available(checked) = check(
+            &client,
+            &fixture.endpoints,
+            UpdateSource::GitHub,
+            &semver::Version::new(0, 1, 0),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a release");
+        };
+        assert!(checked.assets.is_none());
+        assert!(!checked.release.view(None).downloadable);
+    }
+
+    #[tokio::test]
+    async fn signature_from_a_different_key_is_rejected() {
+        let body = b"MZ\x90\x00signed".to_vec();
+        let fixture = package_fixture("9.9.9", body, None).await;
+        let client = http_client(false).unwrap();
+        let Outcome::Available(checked) = check(
+            &client,
+            &fixture.endpoints,
+            UpdateSource::GitHub,
+            &semver::Version::new(0, 1, 0),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a release");
+        };
+        let error = run_download(
+            &client,
+            &fixture.endpoints,
+            &checked,
+            tempfile::tempdir().unwrap().path(),
+            &Progress::default(),
+            &[[9u8; 32]],
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, UpdateError::Signature);
+    }
+
+    #[tokio::test]
+    async fn automatic_checks_download_once_and_reuse_the_package() {
+        let body = b"MZ\x90\x00automatic".to_vec();
+        let fixture = package_fixture("9.9.9", body, None).await;
+        let directory = tempfile::tempdir().unwrap();
+        let package = setup_name("9.9.9");
+        let (handle, views) = start_with(
+            directory.path().to_path_buf(),
+            "0.1.0",
+            UpdateSource::GitHub,
+            true,
+            fixture.endpoints.clone(),
+            false,
+            vec![test_public_key()],
+        );
+        assert!(handle.check(false));
+        wait_for(&views, |view| view.phase == Phase::Downloaded).await;
+        let hits = fixture.hits.lock().unwrap().clone();
+        assert_eq!(
+            hits.iter().filter(|path| path.ends_with(&package)).count(),
+            1
+        );
+        assert!(handle.check(false));
+        wait_for(&views, |view| {
+            view.phase == Phase::Downloaded && view.downloaded.is_some()
+        })
+        .await;
+        let hits = fixture.hits.lock().unwrap().clone();
+        assert_eq!(
+            hits.iter().filter(|path| path.ends_with(&package)).count(),
+            1,
+            "a verified package must not be downloaded again"
+        );
+        assert!(handle.shutdown().await);
+    }
+
+    #[tokio::test]
+    async fn resumed_download_uses_a_range_request() {
+        let body = {
+            let mut body = vec![0u8; 4096];
+            body[..2].copy_from_slice(b"MZ");
+            for (index, byte) in body.iter_mut().enumerate().skip(2) {
+                *byte = (index % 251) as u8;
+            }
+            body
+        };
+        let total = body.len();
+        let sha = digest(&body);
+        let signature = signature_hex(&test_key(), "9.9.9", &body);
+        let signature_size = signature.len();
+        let base_state = Arc::new(Mutex::new(String::new()));
+        let base_for_handler = base_state.clone();
+        let served = body.clone();
+        let fixture = raw_fixture(Arc::new(move |request| {
+            let path = request
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/");
+            if path.contains("/api/") {
+                let base = base_for_handler.lock().unwrap().clone();
+                Response::json(&release_json(&base, "9.9.9", &sha, total, signature_size))
+            } else if path.ends_with(".sig") {
+                Response::bytes(
+                    "application/octet-stream",
+                    signature.clone().into_bytes(),
+                    None,
+                )
+            } else {
+                let lower = request.to_ascii_lowercase();
+                if let Some(start) = lower
+                    .split("range: bytes=")
+                    .nth(1)
+                    .and_then(|rest| rest.split('-').next())
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                {
+                    Response::range(start as u64, total as u64, served[start..].to_vec())
+                } else {
+                    Response::bytes("application/octet-stream", served.clone(), None)
+                }
+            }
+        }))
+        .await;
+        *base_state.lock().unwrap() = fixture.base.clone();
+        let directory = tempfile::tempdir().unwrap();
+        let version_dir = directory.path().join("updates").join("9.9.9");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        std::fs::write(
+            version_dir.join(format!(".{}.part", setup_name("9.9.9"))),
+            &body[..1024],
+        )
+        .unwrap();
+
+        let client = http_client(false).unwrap();
+        let Outcome::Available(checked) = check(
+            &client,
+            &fixture.endpoints,
+            UpdateSource::GitHub,
+            &semver::Version::new(0, 1, 0),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a release");
+        };
+        let (path, _, _) = run_download(
+            &client,
+            &fixture.endpoints,
+            &checked,
+            &version_dir,
+            &Progress::default(),
+            &[test_public_key()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), body);
+        assert!(
+            fixture
+                .hits
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|path| { path.ends_with(&setup_name("9.9.9")) })
+        );
+    }
+
+    #[test]
+    fn pending_marker_reconciles_success_and_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let version_dir = directory.path().join("updates").join("9.9.9");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let pending = PendingUpdate {
+            version: "9.9.9".into(),
+            setup: version_dir.join(setup_name("9.9.9")),
+            log: version_dir.join("install.log"),
+            started_at: 1,
+        };
+        write_pending(directory.path(), &pending).unwrap();
+        assert_eq!(
+            reconcile_pending(directory.path(), "0.1.0"),
+            PendingOutcome::Failed {
+                version: "9.9.9".into()
+            }
+        );
+        assert!(read_pending(directory.path()).is_some());
+        assert!(version_dir.exists());
+
+        assert_eq!(
+            reconcile_pending(directory.path(), "9.9.9"),
+            PendingOutcome::Updated {
+                version: "9.9.9".into()
+            }
+        );
+        assert!(read_pending(directory.path()).is_none());
+        assert!(!version_dir.exists());
+    }
+
+    #[test]
+    fn compiled_update_key_is_valid() {
+        assert!(!public_keys().is_empty());
+    }
+
+    #[test]
+    fn signature_is_bound_to_the_release_version() {
+        use ed25519_dalek::Signer;
+        let key = test_key();
+        let digest: [u8; 32] = Sha256::digest(b"MZ signed installer").into();
+        let signature = key.sign(&signature_message("1.2.3", &digest));
+        assert!(verify_signature(&[test_public_key()], "1.2.3", &digest, Some(signature)).is_ok());
+        assert!(verify_signature(&[test_public_key()], "1.2.4", &digest, Some(signature)).is_err());
+    }
+
+    #[test]
+    fn verifies_a_signature_produced_by_the_release_tool() {
+        // Vector generated by `foldvia-release-tool sign` with the test seed.
+        let digest: [u8; 32] = Sha256::digest(b"MZ installer bytes").into();
+        let signature = parse_signature(
+            b"0d9001571633af4a2868ade7bbafb8cf003541552403d8d03a41618480f0e0dbb966b962533493a2b88a7f046448d2050fcb97078c9a5699fd572e35452d7e09",
+        )
+        .unwrap();
+        assert!(verify_signature(&[test_public_key()], "1.2.3", &digest, Some(signature)).is_ok());
+        assert!(verify_signature(&[test_public_key()], "1.2.4", &digest, Some(signature)).is_err());
+    }
+
+    #[test]
+    fn any_trusted_key_can_verify_after_rotation() {
+        use ed25519_dalek::Signer;
+        let key = test_key();
+        let digest: [u8; 32] = Sha256::digest(b"MZ rotation").into();
+        let signature = key.sign(&signature_message("2.0.0", &digest));
+        let keys = [[9u8; 32], test_public_key()];
+        assert!(verify_signature(&keys, "2.0.0", &digest, Some(signature)).is_ok());
+        assert!(verify_signature(&[[9u8; 32]], "2.0.0", &digest, Some(signature)).is_err());
+    }
+
+    #[test]
+    fn pre_execution_hash_check_rejects_replacement() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("setup.exe");
+        std::fs::write(&path, b"MZ trusted").unwrap();
+        let expected = digest(b"MZ trusted");
+        verify_sha256(&path, &expected).unwrap();
+        std::fs::write(&path, b"MZ replaced").unwrap();
+        assert_eq!(verify_sha256(&path, &expected), Err(UpdateError::Integrity));
+        assert_eq!(
+            verify_sha256(&path, "not-a-digest"),
+            Err(UpdateError::Integrity)
+        );
+    }
+
+    #[test]
+    fn install_guard_requires_a_strict_upgrade() {
+        assert!(is_newer_version("0.2.0", "0.1.0"));
+        assert!(is_newer_version("v1.0.0", "0.9.9"));
+        assert!(!is_newer_version("0.1.0", "0.1.0"));
+        assert!(!is_newer_version("0.0.9", "0.1.0"));
+        assert!(!is_newer_version("invalid", "0.1.0"));
+    }
+
+    async fn raw_fixture(handler: Handler) -> Fixture {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let hits = Arc::new(Mutex::new(Vec::new()));
+        let recorded = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let handler = handler.clone();
+                let recorded = recorded.clone();
+                tokio::spawn(async move {
+                    let mut buffer = Vec::new();
+                    let mut chunk = [0u8; 2048];
+                    loop {
+                        let Ok(read) = socket.read(&mut chunk).await else {
+                            return;
+                        };
+                        if read == 0 {
+                            return;
+                        }
+                        buffer.extend_from_slice(&chunk[..read]);
+                        if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let request = String::from_utf8_lossy(&buffer).to_string();
+                    let path = request
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or("/")
+                        .to_string();
+                    recorded.lock().unwrap().push(path);
+                    let response = handler(&request);
+                    let extra = response
+                        .headers
+                        .iter()
+                        .map(|(name, value)| format!("{name}: {value}\r\n"))
+                        .collect::<String>();
+                    let head = format!(
+                        "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+                        response.status,
+                        response.content_type,
+                        response.body.len()
+                    );
+                    if socket.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let _ = socket.write_all(&response.body).await;
+                });
+            }
+        });
+        let endpoints = Endpoints {
+            api: format!("{base}/api/latest"),
+            proxy: format!("{base}/proxy/"),
+            asset_prefix: format!("{base}/releases/download/"),
+            supported: true,
+        };
+        Fixture {
+            base,
+            endpoints,
+            hits,
+        }
     }
 
     async fn wait_for(

@@ -179,14 +179,19 @@ impl HardwareEncoder {
     ) -> Result<Self, VideoError> {
         let api: ICodecAPI = transform.mft.cast()?;
         mf::enable_low_latency(&api)?;
-        unsafe {
-            api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &VARIANT::from(0u32))?;
-            api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32))?;
-            api.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(config.fps))?;
-            api.SetValue(
-                &CODECAPI_AVEncCommonMeanBitRate,
-                &VARIANT::from(config.bitrate),
-            )?;
+        for (property, value) in [
+            (CODECAPI_AVEncCommonRateControlMode, 0u32),
+            (CODECAPI_AVEncMPVDefaultBPictureCount, 0u32),
+            (CODECAPI_AVEncMPVGOPSize, config.fps),
+            (CODECAPI_AVEncCommonMeanBitRate, config.bitrate),
+        ] {
+            // Optional encoder knobs differ by vendor; probe support before
+            // setting, and never hide a genuine SetValue failure.
+            if unsafe { api.GetValue(&property) }.is_ok() {
+                unsafe {
+                    api.SetValue(&property, &VARIANT::from(value))?;
+                }
+            }
         }
         let output = video_type(config.codec.subtype(), config)?;
         unsafe {

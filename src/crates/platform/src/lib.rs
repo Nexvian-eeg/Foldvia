@@ -17,6 +17,22 @@ pub mod vault;
 pub mod win32;
 pub mod window;
 
+/// GUI builds never create a console; CLI flags attach to the caller's terminal.
+#[cfg(windows)]
+pub fn attach_parent_console() {
+    win32::console::attach_parent_console();
+}
+#[cfg(not(windows))]
+pub fn attach_parent_console() {}
+
+/// A GUI launch must never keep an inherited console window alive.
+#[cfg(windows)]
+pub fn detach_console() {
+    win32::console::detach_console();
+}
+#[cfg(not(windows))]
+pub fn detach_console() {}
+
 /// Owned by a live media session. Idle UI/server processes do not request a
 /// high-resolution Windows timer; dropping the session releases the OS resource.
 pub struct RealtimeScheduling {

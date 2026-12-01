@@ -380,13 +380,19 @@ impl MediaSession {
                 .get(part as usize)
                 .ok_or(MediaError::Metadata)?
                 .clone();
-            spent += data.len() as u64 + self.wire_overhead as u64;
-            if spent > limit {
-                return Err(MediaError::Capacity);
+            let cost = data.len() as u64 + self.wire_overhead as u64;
+            // A tight repair budget must not reject the whole NACK: repairing
+            // the shards that fit is strictly better for the receiver than
+            // waiting for the next keyframe, and the rest can be asked again.
+            if spent + cost > limit {
+                break;
             }
-            let ready = tentative
-                .reserve(data.len() + self.wire_overhead, now, frame.deadline)
-                .ok_or(MediaError::Capacity)?;
+            let Some(ready) =
+                tentative.reserve(data.len() + self.wire_overhead, now, frame.deadline)
+            else {
+                break;
+            };
+            spent += cost;
             scheduled.push(ScheduledPacket {
                 kind: PacketKind::Media,
                 data,

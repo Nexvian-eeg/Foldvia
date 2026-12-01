@@ -1662,7 +1662,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "foldvia-client"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "foldvia-core",
  "foldvia-platform",
@@ -1671,13 +1671,14 @@ dependencies = [
  "raw-window-handle",
  "slint",
  "slint-build",
+ "tempfile",
  "tokio",
  "winresource",
 ]
 
 [[package]]
 name = "foldvia-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "bytes",
@@ -1707,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-media"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "foldvia-protocol",
@@ -1719,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "clipboard-win",
@@ -1735,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "ed25519-dalek",
@@ -1748,8 +1749,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "foldvia-release-tool"
+version = "0.1.1"
+dependencies = [
+ "ed25519-dalek",
+ "hex",
+ "rand 0.8.8",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "foldvia-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1782,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-transport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "chacha20poly1305",

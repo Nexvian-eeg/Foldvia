@@ -19,7 +19,9 @@ impl Actor {
                             control: true,
                             files: true,
                             clipboard: self.settings.request_clipboard,
-                            audio: self.settings.request_audio,
+                            // Requested up front; the host filters it by its
+                            // own setting and may grant it per session.
+                            audio: true,
                         }
                     } else {
                         FILES
@@ -191,6 +193,104 @@ impl Actor {
             Command::Reconnect => self.refresh_registration(),
             Command::Logout => self.logout(),
             Command::Decide { session, allow } => self.decide(session, allow, false),
+            Command::RequestAudio(id) => {
+                let Some(session) = self.sessions.get_mut(&id) else {
+                    return;
+                };
+                if session.view.incoming || !session.view.desktop || session.view.audio {
+                    self.snapshot.status = "当前会话无需请求声音。".into();
+                    return;
+                }
+                if session.view.audio_requested {
+                    return;
+                }
+                match session
+                    .media_commands
+                    .try_send(crate::video::Command::RequestAudio)
+                {
+                    Ok(()) => {
+                        session.view.audio_requested = true;
+                        self.snapshot.status = "已向对方请求接收系统声音，等待确认。".into();
+                    }
+                    Err(_) => {
+                        self.snapshot.status = "声音请求未被接受，请稍后重试。".into();
+                    }
+                }
+            }
+            Command::DecideAudio { session: id, allow } => {
+                let Some(session) = self.sessions.get_mut(&id) else {
+                    return;
+                };
+                if !session.view.incoming {
+                    self.snapshot.status = "只有受控端可以处理声音请求。".into();
+                    return;
+                }
+                let command = if allow {
+                    crate::video::Command::AllowAudio
+                } else {
+                    crate::video::Command::DenyAudio
+                };
+                if session.media_commands.try_send(command).is_err() {
+                    self.snapshot.status = "声音请求处理失败，请稍后重试。".into();
+                    return;
+                }
+                session.view.audio = allow;
+                session.view.audio_requested = false;
+                session.view.audio_muted = false;
+                self.resolve_audio_request(id);
+                self.project_audio_requests();
+                self.snapshot.status = if allow {
+                    "已允许对方接收本机系统声音（仅本次会话）。".into()
+                } else {
+                    "已拒绝本次声音请求。".into()
+                };
+            }
+            Command::RevokeAudio(id) => {
+                let Some(session) = self.sessions.get_mut(&id) else {
+                    return;
+                };
+                if !session.view.incoming || !session.view.audio {
+                    self.snapshot.status = "当前会话没有可撤销的声音授权。".into();
+                    return;
+                }
+                if session
+                    .media_commands
+                    .try_send(crate::video::Command::RevokeAudio)
+                    .is_err()
+                {
+                    self.snapshot.status = "撤销声音失败，请稍后重试。".into();
+                    return;
+                }
+                session.view.audio = false;
+                session.view.audio_muted = false;
+                self.snapshot.status = "已撤销本会话的系统声音授权。".into();
+            }
+            Command::SetAudioMuted { session, muted } => {
+                let Some(session) = self.sessions.get_mut(&session) else {
+                    return;
+                };
+                if session.view.incoming || !session.view.audio {
+                    return;
+                }
+                // The view must never claim a mute the runtime did not accept.
+                if session
+                    .media_commands
+                    .try_send(crate::video::Command::SetAudioMuted(muted))
+                    .is_err()
+                {
+                    self.snapshot.status = "声音控制未生效，请稍后重试。".into();
+                    return;
+                }
+                session.view.audio_muted = muted;
+            }
+            Command::SetVideoPreset(preset) => {
+                let mut next = self.settings.clone();
+                next.video_preset = preset;
+                if let Some(request) = preset.request() {
+                    next.video = request;
+                }
+                self.command(Command::Save(next));
+            }
             Command::ClearRecovery => {
                 self.recovery = None;
                 self.recovery_generation = self.recovery_generation.wrapping_add(1);
@@ -404,7 +504,6 @@ impl Actor {
                         self.snapshot.busy = true;
                         self.snapshot.status = "正在请求授权，等待对方确认…".into();
                         let requested_clipboard = self.settings.request_clipboard;
-                        let requested_audio = self.settings.request_audio;
                         self.jobs.spawn(async move {
                             Event::Connected(
                                 reconnect::initial(
@@ -415,7 +514,7 @@ impl Actor {
                                             control: true,
                                             files: true,
                                             clipboard: requested_clipboard,
-                                            audio: requested_audio,
+                                            audio: true,
                                         }
                                     } else {
                                         FILES

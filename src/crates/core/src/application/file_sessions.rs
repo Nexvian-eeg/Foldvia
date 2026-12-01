@@ -110,6 +110,7 @@ impl Actor {
                     control.finish(false);
                     if let Some(t) = session.transfer.as_mut() {
                         t.active = false;
+                        t.error = Some("文件通道忙或已结束，请稍后重试。".into());
                     }
                 }
             }
