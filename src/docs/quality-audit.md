@@ -59,8 +59,9 @@
 | `cargo clippy --workspace --all-targets --release -D warnings` | 通过 |
 | `cargo test --workspace --release --offline --locked`（串行） | 183 通过 / 0 失败 / 24 默认忽略（日志留在本地 `verification/local/`，不入库） |
 | `pwsh tools/ui_smoke.ps1` | 通过（真实客户端，设置持久化被断言） |
-| Release 构建（client + server） | 通过 |
-| 安装包 | 见 `docs/release.md` 与打包目录；本机是否具备 Inno Setup 决定能否生成 |
+| Release 构建（client + server） | 通过；`--inspect-platform` 正常输出显示器信息 |
+| 安装包 | 本机用 Inno Setup 6 生成 `Foldvia-Setup-0.1.1-x64.exe`，并用发布密钥签名；`foldvia-release-tool verify` 用内嵌公钥校验 `ok` |
+| 便携包 | `Foldvia-windows-x64.zip`、`Foldvia-server-windows-x64.zip` 生成于 `src/target/release-package/`（未改动 `dist/`） |
 
 ## 四、受环境限制未验证
 
@@ -68,6 +69,8 @@
 - 真实双机 LAN/P2P 打洞与中继切换：本机只有一台 Windows，未验证跨机路径（lib 级夹具已覆盖逻辑）。
 - WGC/H.264 硬件端到端与画质指标（PSNR/SSIM）：需要未锁屏桌面与硬件编解码器，本轮未重跑。
 - 长时间稳定性（≥2 小时）：未运行。
+- 安装包未做 Authenticode 代码签名（与既有发布约定一致），也未在本机执行安装；只验证了安装包编译、Ed25519 分离签名与公钥校验。
+- 交互式控制台里 `foldvia-client.exe --version` 的可见输出：已按标准做法在附加父控制台后把 `CONOUT$` 绑定到 stdout/stderr，重定向与管道输出已验证；没有可截取的真实控制台窗口，未做屏幕级验证。
 - Linux 客户端/服务端实机：本机无 Linux 环境，仅 CI 编译。
 - 安装包签名与自动更新安装：依赖发布签名密钥与 Release 资产，本机未验证。
 
