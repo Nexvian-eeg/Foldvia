@@ -303,17 +303,7 @@ impl DecodeGate {
             self.last = h.sequence;
             return DecodeDecision::Decode;
         }
-        self.synchronized = false;
-        if self.requested {
-            DecodeDecision::Drop
-        } else {
-            self.requested = true;
-            DecodeDecision::RequestKeyframe
-        }
-    }
-    pub fn decoder_failed(&mut self) {
-        self.synchronized = false;
-        self.requested = false;
+        self.expired_frame()
     }
 }
 

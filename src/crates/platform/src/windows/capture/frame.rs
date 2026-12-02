@@ -245,47 +245,6 @@ impl CaptureFrame {
             completion: Some(completion),
         })
     }
-    /// Copy to a caller-owned texture on this device. No pixels reach the CPU.
-    pub fn copy_to(&self, target: &ID3D11Texture2D) -> Result<(), CaptureError> {
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        unsafe {
-            target.GetDesc(&mut desc);
-        }
-        if desc.Width != self.info.width
-            || desc.Height != self.info.height
-            || desc.MipLevels != 1
-            || desc.ArraySize != 1
-            || desc.SampleDesc.Count != 1
-            || desc.CPUAccessFlags != 0
-            || desc.Usage != D3D11_USAGE_DEFAULT
-            || desc.Format != windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM
-            || unsafe { target.GetDevice()? } != self.owner.graphics.device
-        {
-            return Err(CaptureError::Format);
-        }
-        let _read = self.gpu_read()?;
-        let region = D3D11_BOX {
-            left: 0,
-            top: 0,
-            front: 0,
-            right: self.info.width,
-            bottom: self.info.height,
-            back: 1,
-        };
-        unsafe {
-            self.owner.graphics.context.CopySubresourceRegion(
-                target,
-                0,
-                0,
-                0,
-                0,
-                &self.texture,
-                0,
-                Some(&region),
-            );
-        }
-        Ok(())
-    }
 }
 impl Drop for CaptureFrame {
     fn drop(&mut self) {

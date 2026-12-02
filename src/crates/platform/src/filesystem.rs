@@ -57,6 +57,12 @@ pub fn list_page(
         if cursor.is_some_and(|cursor| key <= cursor.after) {
             continue;
         }
+        // Once the page is full, larger keys cannot enter it. Avoid allocating
+        // a path and mutating the tree for every remaining directory entry.
+        if items.len() == PAGE_SIZE && items.last_key_value().is_some_and(|(last, _)| key > *last) {
+            more = true;
+            continue;
+        }
         items.insert(
             key,
             DirectoryEntry {

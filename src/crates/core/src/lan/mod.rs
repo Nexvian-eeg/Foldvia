@@ -276,10 +276,12 @@ impl LanNode {
             || g.host_epoch != host.epoch
             || g.controller_noise != self.io.descriptor.noise
             || g.host_noise != host.peer.noise
-            || g.permissions != permissions
+            || g.permissions == Permissions::default()
+            || !permissions.contains(g.permissions)
         {
             return Err(PeerError::Authorization);
         }
+        let permissions = g.permissions;
         let path = permissions
             .needs_media()
             .then(|| {
@@ -399,8 +401,10 @@ impl LanNode {
             _=blocked.changed()=>return Err(PeerError::Authorization),
             _=connection.closed()=>return Err(PeerError::Unreachable),
         };
-        let Some(permissions) = allowed.filter(|_| {
-            !blocked.has_changed().unwrap_or(true)
+        let Some(permissions) = allowed.filter(|permissions| {
+            *permissions != Permissions::default()
+                && start.permissions.contains(*permissions)
+                && !blocked.has_changed().unwrap_or(true)
                 && !*blocked.borrow()
                 && credential.expires > now()
                 && credentials.borrow().revision == credential.revision

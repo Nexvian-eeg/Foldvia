@@ -18,13 +18,16 @@ impl Drop for Intent {
 }
 impl Intent {
     pub(super) fn without_audio(&self) -> Self {
+        self.with_permissions(Permissions {
+            audio: false,
+            ..self.permissions
+        })
+    }
+    fn with_permissions(&self, permissions: Permissions) -> Self {
         Self {
             connection: self.connection,
             target: self.target.clone(),
-            permissions: Permissions {
-                audio: false,
-                ..self.permissions
-            },
+            permissions,
             expected: self.expected,
         }
     }
@@ -32,6 +35,16 @@ impl Intent {
 pub(super) struct Outgoing {
     pub peer: ConnectedPeer,
     pub intent: Arc<Intent>,
+}
+impl Outgoing {
+    fn approved(peer: ConnectedPeer, intent: &Intent) -> Self {
+        let mut intent = intent.with_permissions(peer.permissions());
+        intent.expected = Some(peer.remote_identity());
+        Self {
+            peer,
+            intent: Arc::new(intent),
+        }
+    }
 }
 pub(super) struct Recovering {
     pub view: SessionView,
@@ -96,7 +109,7 @@ impl Drop for PendingAuthorization {
     }
 }
 impl Dialer {
-    async fn connect(&self, intent: &Intent) -> Result<(ConnectedPeer, DeviceId), Failure> {
+    async fn connect(&self, intent: &Intent) -> Result<ConnectedPeer, Failure> {
         let peer = match self {
             Self::Lan(lan) => {
                 let JoinTarget::Code { number, pin } = &intent.target else {
@@ -121,7 +134,7 @@ impl Dialer {
                         .await
                     {
                         Ok(peer) => {
-                            connected = Some((peer, candidate.identity));
+                            connected = Some(peer);
                             break;
                         }
                         Err(error) if error.path_unavailable() => {}
@@ -195,7 +208,7 @@ impl Dialer {
                 .await
                 .map_err(|_| terminal("连接授权或验证超时。"))??;
                 drop(pending.credential.take());
-                (peer, offer.host.identity)
+                peer
             }
         };
         Ok(peer)
@@ -207,23 +220,17 @@ pub(super) async fn initial(
     permissions: Permissions,
     connection: Option<ConnectionId>,
 ) -> Result<Outgoing, String> {
-    let mut intent = Intent {
+    let intent = Intent {
         connection: connection.unwrap_or_default(),
         target,
         permissions,
         expected: None,
     };
-    let (peer, identity) = dialer
+    let peer = dialer
         .connect(&intent)
         .await
         .map_err(|error| error.message)?;
-    intent.expected = Some(identity);
-    // Reconnection can only request the permissions actually approved.
-    intent.permissions = peer.permissions();
-    Ok(Outgoing {
-        peer,
-        intent: Arc::new(intent),
-    })
+    Ok(Outgoing::approved(peer, &intent))
 }
 async fn restore(
     dialer: Dialer,
@@ -243,7 +250,7 @@ async fn restore(
             return Err("重新连接超时，请重新发起连接。".into());
         }
         match tokio::time::timeout_at(deadline, dialer.connect(&intent)).await {
-            Ok(Ok((peer, _))) => return Ok(Outgoing { peer, intent }),
+            Ok(Ok(peer)) => return Ok(Outgoing::approved(peer, &intent)),
             Ok(Err(error)) if !error.temporary => return Err(error.message),
             Ok(Err(_)) if tokio::time::Instant::now() < deadline => {
                 delay = (delay * 2).min(8);
@@ -291,7 +298,7 @@ impl Actor {
             JoinTarget::Managed { device } => JoinTarget::ManagedConfirmed { device: *device },
             other => other.clone(),
         };
-        let mut next = Intent {
+        let next = Intent {
             target,
             permissions: Permissions {
                 control: session.view.desktop,
@@ -308,13 +315,11 @@ impl Actor {
         session.audio_request = Some(self.jobs.spawn(async move {
             let result = tokio::select! {
                 _ = current.closed() => Err("原会话已关闭。".into()),
-                result = dialer.connect(&next) => result.map_err(|error| error.message).and_then(|(peer, _)| {
+                result = dialer.connect(&next) => result.map_err(|error| error.message).and_then(|peer| {
                     if !peer.permissions().audio {
                         return Err("受控端未批准系统声音。".into());
                     }
-                    // Future retries must keep only the permissions actually approved.
-                    next.permissions = peer.permissions();
-                    Ok(Outgoing { peer, intent: Arc::new(next) })
+                    Ok(Outgoing::approved(peer, &next))
                 }),
             };
             Event::AudioReplacement(id, tokio::task::id(), result)
@@ -419,5 +424,97 @@ impl Actor {
                 abort.abort();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn approved_connection_retains_only_the_latest_signed_permissions() {
+        let run = async {
+            let root = tempfile::tempdir().unwrap();
+            let (consent, mut decisions) = mpsc::channel(1);
+            let host = crate::lan::LanNode::start(
+                DeviceProfile::lan(&root.path().join("host")).unwrap(),
+                "owned host".into(),
+                "127.0.0.1:0".parse().unwrap(),
+                0,
+                false,
+                consent.clone(),
+            )
+            .await
+            .unwrap();
+            let viewer = crate::lan::LanNode::start(
+                DeviceProfile::lan(&root.path().join("viewer")).unwrap(),
+                "owned viewer".into(),
+                "127.0.0.1:0".parse().unwrap(),
+                0,
+                false,
+                consent,
+            )
+            .await
+            .unwrap();
+            let permissions = Permissions {
+                files: true,
+                clipboard: true,
+                ..Permissions::default()
+            };
+            let mut intent = Arc::new(Intent {
+                connection: ConnectionId::new(),
+                target: JoinTarget::Code {
+                    number: host.number.clone(),
+                    pin: host.credentials().borrow().pin.to_string(),
+                },
+                permissions,
+                expected: None,
+            });
+            let candidate = crate::lan::Candidate {
+                identity: host.io.descriptor.identity,
+                certificate: host.io.descriptor.certificate,
+                address: PeerAddress {
+                    reliable: host.io.endpoint.local_addr().unwrap(),
+                    media: host.io.media.local_addr().unwrap(),
+                },
+            };
+            // Exercise the production signed approval path, then the common
+            // initial/recovery/replacement result constructor. No desktop needed.
+            for granted in [permissions, FILES, permissions, Permissions::default()] {
+                let requested = intent.permissions;
+                let connect = viewer.connect(
+                    &candidate,
+                    host.number.clone(),
+                    host.credentials().borrow().pin.clone(),
+                    requested,
+                );
+                let accept = async {
+                    host.authorize_incoming(host.incoming().await.unwrap())
+                        .await
+                };
+                let decide = async {
+                    let request = decisions.recv().await.unwrap();
+                    assert_eq!(request.permissions, requested);
+                    request.decision.send(Some(granted)).unwrap();
+                };
+                let (peer, host_peer, ()) = tokio::join!(connect, accept, decide);
+                if !requested.contains(granted) || granted == Permissions::default() {
+                    assert!(peer.is_err() && host_peer.is_err());
+                    continue;
+                }
+                let _host_peer = host_peer.unwrap();
+                let approved = Outgoing::approved(peer.unwrap(), &intent);
+                assert_eq!(approved.intent.permissions, granted);
+                assert_eq!(approved.intent.expected, Some(candidate.identity));
+                assert_eq!(approved.intent.connection, intent.connection);
+                assert!(
+                    matches!(&approved.intent.target, JoinTarget::Code { number, .. } if number == &host.number)
+                );
+                intent = approved.intent.clone();
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .unwrap();
     }
 }

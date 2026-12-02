@@ -380,15 +380,24 @@ impl Audio {
         if generation == 0 {
             return Err("音频回执代次无效。".into());
         }
-        if !self.enabled || !self.host {
+        if !self.host {
             return Err("音频回执未授权。".into());
+        }
+        // Feedback uses UDP independently of the reliable revocation message.
+        // A receipt already in flight cannot restore authority or end video.
+        if !self.enabled {
+            return if generation <= self.generation {
+                Ok(())
+            } else {
+                Err("音频回执未授权。".into())
+            };
         }
         if generation < self.generation
             || generation == self.generation && matches!(self.phase, Phase::Idle | Phase::Failed)
         {
             return Ok(());
         }
-        if !self.enabled || !self.host || generation != self.generation || !self.active() {
+        if generation != self.generation || !self.active() {
             return Err("音频回执角色或代次无效。".into());
         }
         self.delivery.acknowledge(Some(sequence), Instant::now())
@@ -447,6 +456,29 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn in_flight_receipts_after_revocation_cannot_end_video_or_restore_audio() {
+        let (control, mut messages) = mpsc::channel(2);
+        let mut host = Audio::new(AudioHub::default(), true, true);
+        host.generation = 2;
+        host.phase = Phase::Active;
+        host.sent(10, Instant::now());
+        host.revoke(&control).unwrap();
+        assert!(matches!(
+            messages.try_recv(),
+            Ok(VideoControl::AudioStop { generation: 2 })
+        ));
+        host.acknowledge(1, 9).unwrap();
+        host.acknowledge(2, 10).unwrap();
+        assert!(!host.enabled() && !host.active());
+        assert!(host.acknowledge(0, 10).is_err());
+        assert!(host.acknowledge(3, 10).is_err());
+        let mut unsigned = Audio::new(AudioHub::default(), false, true);
+        assert!(unsigned.acknowledge(1, 1).is_err());
+        let mut viewer = Audio::new(AudioHub::default(), false, false);
+        viewer.generation = 2;
+        assert!(viewer.acknowledge(2, 10).is_err());
+    }
     #[test]
     fn unsigned_messages_cannot_enable_audio_and_revocation_disables_playback() {
         let (control, mut messages) = mpsc::channel(8);
