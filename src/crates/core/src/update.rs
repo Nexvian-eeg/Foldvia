@@ -733,7 +733,7 @@ fn parse_content_range(value: &str, expected_start: u64, size: u64) -> bool {
     ) else {
         return false;
     };
-    start == expected_start && end < total && total == size
+    start == expected_start && start <= end && end.checked_add(1) == Some(total) && total == size
 }
 
 /// Everything a download attempt needs beyond the route that serves it.
@@ -2273,6 +2273,19 @@ mod tests {
     #[test]
     fn compiled_update_key_is_valid() {
         assert!(!public_keys().is_empty());
+    }
+
+    #[test]
+    fn resumed_range_covers_exactly_the_remaining_package() {
+        assert!(parse_content_range("bytes 5-9/10", 5, 10));
+        for invalid in [
+            "bytes 5-4/10",
+            "bytes 5-8/10",
+            "bytes 4-9/10",
+            "bytes 5-9/11",
+        ] {
+            assert!(!parse_content_range(invalid, 5, 10), "{invalid}");
+        }
     }
 
     #[test]

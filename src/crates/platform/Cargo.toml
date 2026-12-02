@@ -10,6 +10,10 @@ thiserror.workspace = true
 zeroize.workspace = true
 bytes.workspace = true
 foldvia-protocol = { path = "../protocol" }
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+[dev-dependencies]
+tempfile.workspace = true
 [target.'cfg(windows)'.dependencies]
 wasapi = "0.28"
 clipboard-win = "5.4"

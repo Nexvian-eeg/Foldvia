@@ -148,7 +148,60 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> Result<(), PlatformError> {
     }
     .map_err(|e| PlatformError::Native(e.to_string()))
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn rename_no_replace(from: &Path, to: &Path) -> Result<(), PlatformError> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = |path: &Path| {
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))
+    };
+    let from = path(from)?;
+    let to = path(to)?;
+    // The kernel performs existence checking and renaming atomically, for both
+    // files and directories. A check followed by std::fs::rename can overwrite.
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } == 0
+    {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().into())
+    }
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn rename_no_replace(_from: &Path, _to: &Path) -> Result<(), PlatformError> {
     Err(PlatformError::Unsupported)
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn rename_never_replaces_files_or_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let target = root.path().join("target");
+        fs::write(&source, b"source").unwrap();
+        fs::write(&target, b"target").unwrap();
+        assert!(rename_no_replace(&source, &target).is_err());
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+        assert_eq!(fs::read(&target).unwrap(), b"target");
+        fs::remove_file(&target).unwrap();
+        rename_no_replace(&source, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"source");
+        fs::create_dir(&source).unwrap();
+        fs::remove_file(&target).unwrap();
+        fs::create_dir(&target).unwrap();
+        assert!(rename_no_replace(&source, &target).is_err());
+        assert!(source.is_dir() && target.is_dir());
+        fs::remove_dir(&target).unwrap();
+        rename_no_replace(&source, &target).unwrap();
+        assert!(target.is_dir() && !source.exists());
+    }
 }
