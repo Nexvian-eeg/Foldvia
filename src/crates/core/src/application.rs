@@ -209,7 +209,7 @@ enum Event {
     Background(Result<(), String>),
     Policy(bool, Result<(), ServiceError>),
     RetryPolicy,
-    Decision(SessionId, bool, Result<(), String>),
+    Decision(SessionId, Result<(), String>),
     AudioNotice(SessionId, crate::video::Notice),
     ClipboardUnavailable(SessionId, String),
     Rotated(bool, Result<(), String>),
@@ -412,7 +412,6 @@ impl Actor {
         self.jobs.spawn(async move {
             Event::Decision(
                 session,
-                false,
                 node.api()
                     .decide(&node.lease, &offer, permissions)
                     .await

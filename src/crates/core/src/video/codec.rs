@@ -410,24 +410,17 @@ mod native {
                         self.input_available = true;
                         self.last = Some(frame);
                     }
-                    CaptureEvent::SizeChanged { .. } => {
+                    event @ (CaptureEvent::SizeChanged { .. }
+                    | CaptureEvent::AdapterChanged { .. }) => {
                         self.input_available = false;
                         lease.release()?;
                         self.active = false;
                         self.last = None;
                         self.close_encoder()?;
                         self.inflight.clear();
-                        output.blocking_send(Event::SourceChanged { reopen: false })?;
-                        return Ok(());
-                    }
-                    CaptureEvent::AdapterChanged { .. } => {
-                        self.input_available = false;
-                        lease.release()?;
-                        self.active = false;
-                        self.last = None;
-                        self.close_encoder()?;
-                        self.inflight.clear();
-                        output.blocking_send(Event::SourceChanged { reopen: true })?;
+                        output.blocking_send(Event::SourceChanged {
+                            reopen: matches!(event, CaptureEvent::AdapterChanged { .. }),
+                        })?;
                         return Ok(());
                     }
                     CaptureEvent::Suspended(_) => {
@@ -749,7 +742,6 @@ mod native {
                         }
                     }
                 }
-                let _ = &viewer_timer;
                 let delay = if paused {
                     Duration::from_millis(20)
                 } else {

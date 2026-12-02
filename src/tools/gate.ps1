@@ -6,8 +6,8 @@
   Every tier is a superset of the previous one. Pick the smallest tier that
   covers the change. Run full on a Windows desktop with supported hardware.
 
-    fast     format + architecture boundaries + workspace check          (~1 min)
-    unit     fast + library/unit tests for the changed crates             (~3 min)
+    fast     format + architecture boundaries + all-target Release Clippy (~1 min)
+    unit     fast + workspace library tests                               (~3 min)
     standard unit + release workspace tests (what CI runs on every push)  (~10 min)
     ui       standard + real packaged client UI smoke test                (~12 min)
     full     ui + shaped-network, capacity and hardware/perf matrices     (long)
@@ -39,6 +39,7 @@ $hostExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else {
 $script:failed = @()
 $script:skipped = @()
 $script:results = [ordered]@{}
+$script:details = [ordered]@{}
 function Step([string]$name, [scriptblock]$body, [switch]$AllowSkip) {
     Write-Output "== $name"
     $slug = $name.ToLower() -replace '[^a-z0-9]+', '-'
@@ -51,15 +52,24 @@ function Step([string]$name, [scriptblock]$body, [switch]$AllowSkip) {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 0
+    $scriptError = $false
     try {
-        & $body *>&1 | Tee-Object -FilePath $log | Select-Object -Last 12 | ForEach-Object {
+        & $body *>&1 | ForEach-Object {
+            # Continue is needed for native stderr in Windows PowerShell, but
+            # must not hide command-not-found or other PowerShell errors.
+            if ($_ -is [System.Management.Automation.ErrorRecord] -and
+                $_.FullyQualifiedErrorId -notmatch '^NativeCommandError(Message)?$') {
+                $scriptError = $true
+            }
+            $_
+        } | Tee-Object -FilePath $log | Select-Object -Last 12 | ForEach-Object {
             # Preserve full reports in the raw log without duplicating a large
             # single-line JSON report into the gate's console transcript.
             $line = $_.ToString()
             if ($line.Length -gt 2000) { $line.Substring(0, 2000) + " ... [full line: $log]" }
             else { $_ }
         }
-        $code = $LASTEXITCODE
+        $code = if ($scriptError) { 1 } else { $LASTEXITCODE }
     } catch {
         # A PowerShell launch/setup failure must not inherit an earlier native
         # exit code or prevent the remaining checks and gate.json being saved.
@@ -67,6 +77,11 @@ function Step([string]$name, [scriptblock]$body, [switch]$AllowSkip) {
         $code = 1
     } finally {
         $ErrorActionPreference = $previous
+    }
+    $script:details[$name] = [ordered]@{
+        exit_code = $code
+        duration_seconds = ((Get-Date) - $started).TotalSeconds
+        log = $log
     }
     if ($AllowSkip -and $code -eq 2) {
         $script:skipped += $name
@@ -105,10 +120,9 @@ Step 'weak-network-baseline' {
 Step 'format' { cargo fmt --all -- --check }
 Step 'clippy' { cargo clippy --workspace --all-targets --release @cargoArgs -- -D warnings }
 
-if ($Tier -eq 'fast') { }
-elseif ($Tier -eq 'unit') {
+if ($Tier -eq 'unit') {
     Step 'unit-tests' { cargo test --workspace --release @cargoArgs --lib -- --test-threads=1 }
-} else {
+} elseif ($Tier -ne 'fast') {
     Step 'workspace-tests' { cargo test --workspace --release @cargoArgs -- --test-threads=1 }
 }
 
@@ -223,8 +237,8 @@ if ($Tier -eq 'full') {
 }
 
 $status = if ($script:failed.Count) { 'FAIL' } elseif ($script:skipped.Count) { 'SKIP' } else { 'PASS' }
-[ordered]@{tier=$Tier; status=$status; checks=$script:results} |
-    ConvertTo-Json -Depth 3 | Set-Content (Join-Path $LogDir 'gate.json') -Encoding utf8
+[ordered]@{tier=$Tier; status=$status; checks=$script:results; details=$script:details} |
+    ConvertTo-Json -Depth 4 | Set-Content (Join-Path $LogDir 'gate.json') -Encoding utf8
 if ($status -eq 'FAIL') {
     Write-Output ("GATE {0}: FAIL ({1})" -f $Tier, ($script:failed -join ', '))
     exit 1

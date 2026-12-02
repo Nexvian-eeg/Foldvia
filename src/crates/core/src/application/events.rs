@@ -271,7 +271,6 @@ impl Actor {
                                     self.jobs.spawn(async move {
                                         Event::Decision(
                                             id,
-                                            false,
                                             node.api()
                                                 .decide(&node.lease, &offer, None)
                                                 .await
@@ -595,10 +594,7 @@ impl Actor {
                     Err(e) => format!("局域网服务已停止：{e}；请点击重新连接。"),
                 }
             }
-            Event::Decision(id, foreground, result) => {
-                if foreground {
-                    self.snapshot.busy = false;
-                }
+            Event::Decision(id, result) => {
                 self.pending.remove(&id);
                 self.snapshot.status = match result {
                     Ok(()) => "请求已处理。".into(),

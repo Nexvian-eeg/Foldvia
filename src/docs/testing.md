@@ -33,6 +33,8 @@ powershell -File tools\ui_smoke.ps1 -Out verification\local\ui
 
 `-Tier full` 中的 `#[ignore]` 用例按顺序运行。每项日志和机器可读的 `gate.json` 写入 `verification/local/`。退出码 0 对应 PASS，1 对应 FAIL，2 对应 SKIP。要求桌面验收的任务遇到 SKIP 仍待验收。
 
+`gate.json` 的 `checks` 保持每项 PASS/FAIL/SKIP，`details` 保存已执行项的原始退出码、耗时和日志路径。原生工具的 stderr 本身不代表失败；PowerShell 命令缺失、非终止错误和异常均必须记 FAIL，不能被后续成功命令的退出码覆盖。增量复验使用独立日志目录，保留首次结果。
+
 ## 真实客户端 UI 冒烟
 
 `tools/ui_smoke.ps1` 启动 `target/release/foldvia-client.exe`，使用独立数据目录，通过窗口消息驱动真实界面，并断言可观察结果：
@@ -54,13 +56,13 @@ powershell -File tools\ui_smoke.ps1 -Out verification\local\ui
 
 | 维度 | 现有手段 | 说明 |
 | --- | --- | --- |
-| 连接、首次出画、断开、重连 | `crates/server/tests/{application,peer_session,reconnection}`、`video_session` | 真实 Quinn/Noise/文件/输入套接字 |
+| 连接、首次出画、断开、重连 | `crates/server/tests/{application,peer_session,registration_recovery,server_restart}`、`video_session` | 真实 Quinn/Noise/文件/输入套接字 |
 | LAN、P2P 打洞、中继 | `network_routes`、`tests/support/wan.rs` | 共享 FIFO/NAT 整形器，直连与中继都经过同一整形 |
 | 延迟与帧率 | `video_session`（P50/P95/P99、帧间隔、丢帧/重复帧） | 真实 WGC/H.264 路径，需交互式桌面 |
 | 编解码与画质 | `platform` 采集/编解码测试、`benches/pipeline` | PSNR/SSIM 仅在有参考源时计算，不用合成数据冒充 |
 | 弱网与拥塞 | `network_routes` 整形矩阵、`benches/network_matrix` | 限速、随机/突发丢包、抖动、RTT 档位 |
 | 资源与稳定性 | `platform` 句柄/计时器断言、`accounts_online` 容量 | 长稳需显式运行并记录持续时间 |
-| 权限与隔离 | `device_authorization`、`application`、`lan_application` | 授权、撤销、跨账户、越权 |
+| 权限与隔离 | `device_authorization`、`application`、`peer_session` | 授权、撤销、跨账户、越权及独立 LAN |
 | UI 与端到端 | `tools/ui_smoke.ps1` + 手工双机验收 | 双机/公网见[交接说明](handoff.md) |
 
 ## 测量口径
