@@ -208,11 +208,20 @@ jobs:
     needs: [windows, linux]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build installer signature verifier
+        working-directory: src
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 build --locked --release -p foldvia-release-tool
       - name: Combine checksums and publish
         run: |
           set -euo pipefail
           mkdir -p artifacts
           gh release download "$GITHUB_REF_NAME" --dir artifacts --pattern '*.zip' --pattern '*.tar.gz' --pattern '*.exe' --pattern '*.sig' --clobber
+          version="${GITHUB_REF_NAME#v}"
+          installer="Foldvia-Setup-$version-x64.exe"
+          src/target/release/foldvia-release-tool verify-release "artifacts/$installer" "artifacts/$installer.sig" "$version"
           cd artifacts
           sha256sum Foldvia-windows-x64.zip Foldvia-server-windows-x64.zip Foldvia-server-linux-x64.tar.gz Foldvia-Setup-*.exe Foldvia-Setup-*.exe.sig > SHA256SUMS.txt
           gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber

@@ -6,7 +6,10 @@ use super::{
     processor::{Conversion, VideoProcessor},
 };
 use bytes::Bytes;
-use std::mem::ManuallyDrop;
+use std::{
+    mem::ManuallyDrop,
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::{Graphics::Direct3D11::*, Media::MediaFoundation::*, System::Variant::VARIANT},
     core::{GUID, Interface},
@@ -339,12 +342,13 @@ impl HardwareEncoder {
         self.frame = self.frame.wrapping_add(1);
         Ok(())
     }
-    fn events(&mut self) -> Result<(), VideoError> {
+    fn events(&mut self) -> Result<bool, VideoError> {
         let events = self.transform.events.as_ref().ok_or(VideoError::Contract)?;
+        let mut drained = false;
         for _ in 0..64 {
             let event = match unsafe { events.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
                 Ok(e) => e,
-                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(()),
+                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(drained),
                 Err(e) => return Err(e.into()),
             };
             unsafe {
@@ -365,6 +369,7 @@ impl HardwareEncoder {
                         .filter(|v| *v <= 16)
                         .ok_or(VideoError::Contract)?;
                 }
+                t if t == METransformDrainComplete.0 as u32 => drained = true,
                 _ => {}
             }
         }
@@ -372,6 +377,26 @@ impl HardwareEncoder {
     }
     pub fn receive(&mut self) -> Result<Option<EncodedVideo>, VideoError> {
         self.events()?;
+        let Some(sample) = self.output()? else {
+            return Ok(None);
+        };
+        let timestamp_100ns = unsafe { sample.GetSampleTime()? };
+        let key_frame = match unsafe { sample.GetUINT32(&MFSampleExtension_CleanPoint) } {
+            Ok(v) => v != 0,
+            Err(e) if e.code() == MF_E_ATTRIBUTENOTFOUND => false,
+            Err(e) => return Err(e.into()),
+        };
+        let locked = LockedBuffer::open(unsafe { sample.ConvertToContiguousBuffer()? })?;
+        if locked.length == 0 {
+            return Err(VideoError::Contract);
+        }
+        Ok(Some(EncodedVideo {
+            data: Bytes::copy_from_slice(locked.bytes()),
+            timestamp_100ns,
+            key_frame,
+        }))
+    }
+    fn output(&mut self) -> Result<Option<IMFSample>, VideoError> {
         if self.output_credits == 0 {
             return Ok(None);
         }
@@ -421,22 +446,35 @@ impl HardwareEncoder {
             }
             return Err(e.into());
         }
-        let sample = output.0.pSample.take().ok_or(VideoError::Contract)?;
-        let timestamp_100ns = unsafe { sample.GetSampleTime()? };
-        let key_frame = match unsafe { sample.GetUINT32(&MFSampleExtension_CleanPoint) } {
-            Ok(v) => v != 0,
-            Err(e) if e.code() == MF_E_ATTRIBUTENOTFOUND => false,
-            Err(e) => return Err(e.into()),
-        };
-        let locked = LockedBuffer::open(unsafe { sample.ConvertToContiguousBuffer()? })?;
-        if locked.length == 0 {
-            return Err(VideoError::Contract);
+        Ok(Some(output.0.pSample.take().ok_or(VideoError::Contract)?))
+    }
+    fn drain(&mut self) -> Result<(), VideoError> {
+        unsafe {
+            self.transform
+                .mft
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
+            self.transform
+                .mft
+                .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
         }
-        Ok(Some(EncodedVideo {
-            data: Bytes::copy_from_slice(locked.bytes()),
-            timestamp_100ns,
-            key_frame,
-        }))
+        // The session's worker has a 3 s shutdown envelope. Reserve at most 2 s
+        // for the native completion protocol, leaving time for final releases.
+        // Flush alone discards output but does not establish DrainComplete for
+        // queued hardware work. Release the allocator only after that boundary.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let drained = self.events()?;
+            while self.output_credits != 0 {
+                drop(self.output()?);
+            }
+            if drained {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(VideoError::Contract);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     pub fn sequence_header(&self) -> Result<Vec<u8>, VideoError> {
         let output = unsafe { self.transform.mft.GetOutputCurrentType(0)? };
@@ -454,18 +492,34 @@ impl HardwareEncoder {
         }
         Ok(bytes)
     }
+    /// Stop asynchronous work before releasing native sample/GPU owners.
+    /// Normal worker shutdown and reconfiguration propagate this result.
+    pub fn close(&mut self) -> Result<(), VideoError> {
+        if !self.transform.is_open() {
+            return Ok(());
+        }
+        let mut result = self.drain();
+        unsafe {
+            for message in [MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_END_STREAMING] {
+                if let Err(error) = self.transform.mft.ProcessMessage(message, 0)
+                    && result.is_ok()
+                {
+                    result = Err(error.into());
+                }
+            }
+        }
+        if let Err(error) = self.transform.shutdown()
+            && result.is_ok()
+        {
+            result = Err(error.into());
+        }
+        result
+    }
 }
 impl Drop for HardwareEncoder {
     fn drop(&mut self) {
-        unsafe {
-            let _ = self
-                .transform
-                .mft
-                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            let _ = self
-                .transform
-                .mft
-                .ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+        if let Err(error) = self.close() {
+            eprintln!("Foldvia encoder close failed ({}): {error}", self.name());
         }
     }
 }

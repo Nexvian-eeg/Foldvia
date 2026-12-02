@@ -27,7 +27,8 @@ pub struct ServerEndpoint(Url);
 impl ServerEndpoint {
     /// Accepts a bare host/IP (https is assumed), keeps an explicit scheme, and
     /// rejects credentials, query strings and non-root paths. Plain HTTP is
-    /// allowed for testing; callers must surface its security warning.
+    /// parsed for migration of saved settings. Service requests restrict HTTP
+    /// to literal loopback addresses.
     pub fn parse(value: &str) -> Result<Self, CoreError> {
         let value = value.trim();
         if value.is_empty() {
@@ -57,6 +58,11 @@ impl ServerEndpoint {
     /// Plain HTTP leaks tokens and media metadata; the UI warns before saving.
     pub fn insecure(&self) -> bool {
         self.0.scheme() == "http"
+    }
+    pub fn permits_service_requests(&self) -> bool {
+        !self.insecure()
+            || matches!(self.0.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            || matches!(self.0.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback())
     }
     pub fn official() -> Self {
         Self(Url::parse("https://remote.networkcore.top").expect("constant endpoint"))

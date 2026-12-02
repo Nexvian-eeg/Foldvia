@@ -8,6 +8,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ServiceError {
+    #[error("远程服务器必须使用 HTTPS。明文 HTTP 仅支持本机 127.0.0.1 或 [::1]。")]
+    InsecureEndpoint,
     #[error("service request failed: {0}")]
     Network(#[from] reqwest::Error),
     #[error("server name resolution failed: {0}")]
@@ -70,11 +72,17 @@ impl ServiceClient {
         endpoint: ServerEndpoint,
         expected: Option<ServerId>,
     ) -> Result<Self, ServiceError> {
-        let http = reqwest::Client::builder()
+        if !endpoint.permits_service_requests() {
+            return Err(ServiceError::InsecureEndpoint);
+        }
+        let mut builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(25))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
+            .redirect(reqwest::redirect::Policy::none());
+        if endpoint.insecure() {
+            builder = builder.no_proxy();
+        }
+        let http = builder.build()?;
         let response = http
             .post(format!("{}remotelink/server/status", endpoint.as_str()))
             .send()
@@ -280,10 +288,12 @@ impl ServiceClient {
             .map_err(|_| ServiceError::Identity)?;
         if offer.controller.identity != request.controller.device
             || offer.controller_epoch != request.controller.epoch
+            || (matches!(&request.target, JoinTarget::ManagedConfirmed { .. })
+                && offer.authorization.grant.same_account_bound)
             || match &request.target {
-                JoinTarget::Managed { device } | JoinTarget::Invitation { device, .. } => {
-                    offer.host.identity != *device
-                }
+                JoinTarget::Managed { device }
+                | JoinTarget::ManagedConfirmed { device }
+                | JoinTarget::Invitation { device, .. } => offer.host.identity != *device,
                 JoinTarget::Code { .. } => false,
             }
         {
@@ -415,6 +425,25 @@ async fn decode<T: DeserializeOwned>(mut response: reqwest::Response) -> Result<
 mod tests {
     use super::ServiceError;
     use std::io::ErrorKind;
+    #[tokio::test]
+    async fn cleartext_service_is_rejected_before_remote_resolution() {
+        let endpoint = super::ServerEndpoint::parse("http://foldvia-test.invalid").unwrap();
+        assert!(matches!(
+            super::ServiceClient::connect(endpoint, None).await,
+            Err(ServiceError::InsecureEndpoint)
+        ));
+        for address in [
+            "http://127.0.0.1:8720",
+            "http://[::1]:8720",
+            "https://foldvia-test.invalid",
+        ] {
+            assert!(
+                super::ServerEndpoint::parse(address)
+                    .unwrap()
+                    .permits_service_requests()
+            );
+        }
+    }
     #[test]
     fn resolution_outages_retry_but_invalid_authority_and_permissions_do_not() {
         for kind in [ErrorKind::NotFound, ErrorKind::TimedOut, ErrorKind::Other] {

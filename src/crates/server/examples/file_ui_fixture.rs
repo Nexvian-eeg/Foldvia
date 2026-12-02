@@ -38,6 +38,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         files.join("cancel-fixture.bin"),
         vec![0x3c; 16 * 1024 * 1024 + 3],
     )?;
+    // 27 entries span four production directory pages; the first and last
+    // small files can both be downloaded to verify the accumulated UI model.
+    for index in 0..25 {
+        std::fs::write(
+            files.join(format!("page-{index:02}.txt")),
+            format!("owned-page-{index:02}"),
+        )?;
+    }
     let state = AppState::new(Store::from_connection(
         rusqlite::Connection::open_in_memory()?,
     )?);
@@ -123,23 +131,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     });
     let node = host.clone();
     jobs.spawn(async move {
-        let mut sessions=JoinSet::new();loop {tokio::select! {
-            peer=node.accept()=>{
-                let peer=Arc::new(peer?);
-                sessions.spawn(async move {
-                    let gate=Arc::new(BulkGate::quic_only());gate.update(BulkRate::Limited(256*1024)).unwrap();
-                    let mut streams=JoinSet::new();loop {tokio::select! {
-                        _=peer.connection.closed()=>break,
-                        stream=peer.accept_stream(StreamPurpose::Files),if streams.len()<foldvia_transport::MAX_BIDI_STREAMS-1=>{
-                            let stream=stream.unwrap();let permissions=peer.permissions();let gate=gate.clone();
-                            streams.spawn(async move {let _=FileService::default().serve(stream,permissions,gate).await;});
+        let mut sessions = JoinSet::new();
+        loop {
+            tokio::select! {
+                peer = node.accept() => {
+                    let peer = Arc::new(peer?);
+                    sessions.spawn(async move {
+                        let gate = Arc::new(BulkGate::quic_only());
+                        gate.update(BulkRate::Limited(256 * 1024)).unwrap();
+                        let mut streams = JoinSet::new();
+                        loop {
+                            tokio::select! {
+                                _ = peer.connection.closed() => break,
+                                stream = peer.accept_stream(StreamPurpose::Files),
+                                    if streams.len() < foldvia_transport::MAX_BIDI_STREAMS - 1 => {
+                                    let stream = stream?;
+                                    let permissions = peer.permissions();
+                                    let gate = gate.clone();
+                                    streams.spawn(async move {
+                                        FileService::default().serve(stream, permissions, gate).await
+                                    });
+                                }
+                                Some(result) = streams.join_next(), if !streams.is_empty() => {
+                                    if let Err(error) = result? {
+                                        // A transfer can report an error after sending the
+                                        // terminal reply. Keep that diagnostic observable.
+                                        eprintln!("owned file stream ended: {error}");
+                                    }
+                                }
+                            }
                         }
-                        _=streams.join_next(),if !streams.is_empty()=>{}
-                    }}
-                });
+                        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+                    });
+                }
+                Some(result) = sessions.join_next(), if !sessions.is_empty() => { result??; }
             }
-            _=sessions.join_next(),if !sessions.is_empty()=>{}
-        }}
+        }
     });
     tokio::select! {_=tokio::signal::ctrl_c()=>{},ended=jobs.join_next()=>{ended.ok_or("fixture task ended")???;}}
     let _ = api.post_empty("device/unregister", &host.lease).await;

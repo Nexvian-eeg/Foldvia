@@ -21,6 +21,9 @@ use tokio::{
     task::JoinHandle,
 };
 type Stream = (quinn::SendStream, quinn::RecvStream);
+fn deadline(stage: &'static str) -> TransportError {
+    TransportError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, stage))
+}
 enum RelayStop {
     Closed,
     RegistrationExpired,
@@ -126,6 +129,11 @@ impl NetworkServer {
         self.traffic.snapshot()
     }
 
+    /// Aggregate endpoint counters for capacity diagnostics.
+    pub fn quic_stats(&self) -> quinn::EndpointStats {
+        self.endpoint.stats()
+    }
+
     pub fn start(
         state: &mut AppState,
         reliable: SocketAddr,
@@ -136,7 +144,7 @@ impl NetworkServer {
         }
         let identity = QuicIdentity::generate()?;
         let certificate = identity.fingerprint();
-        let endpoint = transport::listen(reliable, identity)?;
+        let endpoint = transport::listen_service(reliable, identity)?;
         let udp = Arc::new(transport::bind_udp(media)?);
         let max_sessions = state.store.limits.remote_sessions;
         let traffic = Arc::new(Traffic::default());
@@ -312,8 +320,8 @@ impl Runtime {
     ) -> Result<(), TransportError> {
         let connection = tokio::time::timeout(Duration::from_secs(3), incoming)
             .await
-            .map_err(|_| TransportError::Authentication)?
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+            .map_err(|_| deadline("QUIC handshake deadline expired"))?
+            .map_err(TransportError::from)?;
         let result = self.handle(&connection, handshake).await;
         // A successful relay handoff transfers this connection to its paired worker.
         if !matches!(result, Ok(true)) && connection.close_reason().is_none() {
@@ -336,12 +344,12 @@ impl Runtime {
     ) -> Result<bool, TransportError> {
         let (mut tx, mut rx) = tokio::time::timeout(Duration::from_secs(5), connection.accept_bi())
             .await
-            .map_err(|_| TransportError::Authentication)?
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+            .map_err(|_| deadline("network stream deadline expired"))?
+            .map_err(TransportError::from)?;
         let hello: NetworkHello =
             tokio::time::timeout(Duration::from_secs(5), transport::read_control(&mut rx))
                 .await
-                .map_err(|_| TransportError::Authentication)??;
+                .map_err(|_| deadline("network hello deadline expired"))??;
         let descriptor = self
             .state
             .directory
@@ -421,7 +429,7 @@ impl Runtime {
                         transport::read_control::<bool>(&mut rx),
                     )
                     .await
-                    .map_err(|_| TransportError::Authentication)??;
+                    .map_err(|_| deadline("network observation renewal deadline expired"))??;
                 }
             }
             NetworkAction::Relay { .. } | NetworkAction::Tunnel { .. } => {
@@ -493,7 +501,7 @@ impl Runtime {
                     token,
                     waiting: self.waiting.clone(),
                 };
-                let other = tokio::select! {r=tokio::time::timeout(Duration::from_secs(12),receiver)=>r.map_err(|_|TransportError::Authentication)?.map_err(|_|TransportError::State)?,_=connection.closed()=>return Err(TransportError::State)};
+                let other = tokio::select! {r=tokio::time::timeout(Duration::from_secs(12),receiver)=>r.map_err(|_|deadline("relay pairing deadline expired"))?.map_err(|_|TransportError::State)?,_=connection.closed()=>return Err(TransportError::State)};
                 self.relay(peer, other).await?;
                 Ok(false)
             }
@@ -540,8 +548,8 @@ impl Runtime {
             let mut streams=tokio::task::JoinSet::new();streams.spawn(async move {(RelayStream::Control,bridge(a.stream,b.stream,transport::CONTROL_STREAM_PRIORITY,traffic).await)});
             let mut tick=tokio::time::interval(Duration::from_secs(3));
             loop {tokio::select! {
-                incoming=ac.accept_bi(),if streams.len()<transport::MAX_BIDI_STREAMS=>{let incoming=incoming.map_err(|e|TransportError::Connection(e.to_string()))?;streams.spawn(relay_auxiliary(incoming,bc.clone(),self.traffic.clone()));},
-                incoming=bc.accept_bi(),if streams.len()<transport::MAX_BIDI_STREAMS=>{let incoming=incoming.map_err(|e|TransportError::Connection(e.to_string()))?;streams.spawn(relay_auxiliary(incoming,ac.clone(),self.traffic.clone()));},
+                incoming=ac.accept_bi(),if streams.len()<transport::MAX_BIDI_STREAMS=>{let incoming=incoming.map_err(TransportError::from)?;streams.spawn(relay_auxiliary(incoming,bc.clone(),self.traffic.clone()));},
+                incoming=bc.accept_bi(),if streams.len()<transport::MAX_BIDI_STREAMS=>{let incoming=incoming.map_err(TransportError::from)?;streams.spawn(relay_auxiliary(incoming,ac.clone(),self.traffic.clone()));},
                 _=ac.closed()=>return Ok(RelayStop::Closed),_=bc.closed()=>return Ok(RelayStop::Closed),
                 Some(result)=streams.join_next(),if !streams.is_empty()=>{
                     let (kind,result)=result.map_err(|_|TransportError::State)?;
@@ -601,10 +609,7 @@ async fn relay_auxiliary(
     traffic: Arc<Traffic>,
 ) -> (RelayStream, Result<(), TransportError>) {
     let result = async {
-        let outgoing = target
-            .open_bi()
-            .await
-            .map_err(|error| TransportError::Connection(error.to_string()))?;
+        let outgoing = target.open_bi().await.map_err(TransportError::from)?;
         bridge(incoming, outgoing, transport::BULK_STREAM_PRIORITY, traffic).await
     }
     .await;

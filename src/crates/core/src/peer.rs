@@ -49,6 +49,9 @@ impl PeerError {
     pub(crate) fn path_unavailable(&self) -> bool {
         match self {
             Self::Unreachable | Self::Deadline => true,
+            Self::Transport(TransportError::Quic(reason)) => {
+                transport::network_interruption(reason)
+            }
             Self::Interfaces(error) | Self::Transport(TransportError::Io(error)) => {
                 transport::network_unavailable_io(error)
             }
@@ -140,6 +143,9 @@ impl LocalTermination {
             return false;
         }
         connection.close_reason().is_none() || self.interrupted(connection)
+    }
+    fn refreshing_registration(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == LocalEnd::Registration as u8
     }
     fn interrupted(&self, connection: &quinn::Connection) -> bool {
         let reason = self.0.load(std::sync::atomic::Ordering::Acquire);
@@ -255,7 +261,7 @@ impl PeerNode {
         let connection = tokio::time::timeout(Duration::from_secs(3), incoming)
             .await
             .map_err(|_| PeerError::Deadline)?
-            .map_err(|e| PeerError::Transport(TransportError::Connection(e.to_string())))?;
+            .map_err(|e| PeerError::Transport(TransportError::from(e)))?;
         let pending = PendingConnection(Some(connection.clone()));
         let result = tokio::time::timeout(
             Duration::from_secs(12),
@@ -272,10 +278,7 @@ impl PeerNode {
         &self,
         connection: quinn::Connection,
     ) -> Result<Option<ConnectedPeer>, PeerError> {
-        let (mut tx, mut rx) = connection
-            .accept_bi()
-            .await
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+        let (mut tx, mut rx) = connection.accept_bi().await.map_err(TransportError::from)?;
         let hello: foldvia_protocol::network::ConnectHello =
             transport::read_control(&mut rx).await?;
         let hello = match hello {
@@ -283,8 +286,7 @@ impl PeerNode {
             foldvia_protocol::network::ConnectHello::Punch(hello) => {
                 self.verify_punch(&connection, &hello)?;
                 transport::write_control(&mut tx, &true).await?;
-                tx.finish()
-                    .map_err(|e| TransportError::Connection(e.to_string()))?;
+                tx.finish().map_err(TransportError::from)?;
                 let _ = tx.stopped().await;
                 return Ok(None);
             }
@@ -457,10 +459,7 @@ impl PeerNode {
         address: &PeerAddress,
         route: Route,
     ) -> Result<ConnectedPeer, PeerError> {
-        let (mut tx, rx) = connection
-            .open_bi()
-            .await
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+        let (mut tx, rx) = connection.open_bi().await.map_err(TransportError::from)?;
         transport::write_control(
             &mut tx,
             &foldvia_protocol::network::ConnectHello::Session(SessionHello {
@@ -527,6 +526,7 @@ impl PeerNode {
         let role = peer.role();
         let permissions = peer.permissions();
         let termination = peer.termination.clone();
+        let carrier_drained = peer.migration.as_ref().map(|m| m.paths.completion());
         let api = self.api.clone();
         let lease = self.lease.clone();
         tokio::spawn(async move {
@@ -594,6 +594,16 @@ impl PeerNode {
                 }
                 break;
             }
+            // During local registration refresh let the authenticated carrier
+            // shutdown reach the peer before clearing its server admission.
+            // Otherwise the same refresh can be mistaken for a revocation.
+            if termination.refreshing_registration()
+                && let Some(mut finished) = carrier_drained
+            {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(1), finished.wait_for(|done| *done))
+                        .await;
+            }
             // This connection owns the monitor's lifetime. Peer drop closes it;
             // keep the task alive for the bounded revocation request so closed
             // sessions cannot retain a host's server quota for 24 hours.
@@ -643,7 +653,7 @@ impl ConnectedPeer {
             );
         }
     }
-    pub(crate) fn network_interrupted(&self) -> bool {
+    pub fn network_interrupted(&self) -> bool {
         self.termination.interrupted(&self.connection)
     }
     pub(crate) fn interruption(&self) -> Option<Interruption> {
@@ -730,6 +740,19 @@ mod tests {
     use super::*;
     #[test]
     fn route_availability_keeps_authorization_and_unknown_errors_terminal() {
+        for reason in [
+            quinn::ConnectionError::TimedOut,
+            quinn::ConnectionError::Reset,
+            quinn::ConnectionError::ApplicationClosed(quinn::ApplicationClose {
+                error_code: foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE.into(),
+                reason: bytes::Bytes::new(),
+            }),
+        ] {
+            let error = TransportError::from(quinn::ReadExactError::ReadError(
+                quinn::ReadError::ConnectionLost(reason),
+            ));
+            assert!(PeerError::Transport(error).path_unavailable());
+        }
         for kind in [
             std::io::ErrorKind::NetworkUnreachable,
             std::io::ErrorKind::HostUnreachable,
@@ -742,6 +765,13 @@ mod tests {
         }
         for error in [
             PeerError::Authorization,
+            PeerError::Transport(TransportError::Quic(quinn::ConnectionError::LocallyClosed)),
+            PeerError::Transport(TransportError::Quic(
+                quinn::ConnectionError::ApplicationClosed(quinn::ApplicationClose {
+                    error_code: 2u32.into(),
+                    reason: bytes::Bytes::new(),
+                }),
+            )),
             PeerError::Transport(TransportError::Authentication),
             PeerError::Transport(TransportError::Protocol(
                 foldvia_protocol::ProtocolError::Authorization,

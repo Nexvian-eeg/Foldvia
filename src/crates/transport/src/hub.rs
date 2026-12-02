@@ -278,6 +278,12 @@ pub struct MediaLink {
     route: Arc<Route>,
 }
 impl MediaLink {
+    /// Identifies this native UDP carrier. Adaptive sessions can replace the
+    /// original carrier while retaining their application session ID.
+    pub fn carrier_id(&self) -> SessionId {
+        self.route.session
+    }
+
     pub(crate) fn allow_paths(&self, candidates: &[SocketAddr]) -> Result<(), TransportError> {
         if candidates.len() > 16 {
             return Err(TransportError::State);
@@ -470,6 +476,14 @@ impl MediaLink {
     }
     pub fn close(&self) {
         self.route.close();
+    }
+    /// Classify the reliable lifetime before releasing a routed media inbox.
+    /// Endpoint::close notifies connection drivers asynchronously, so it cannot
+    /// by itself order the consumer's channel closure after the close reason.
+    pub(crate) fn close_control(&self, code: u32, reason: &[u8]) {
+        if let Some(control) = self.route.control.get() {
+            control.connection.close(code.into(), reason);
+        }
     }
 }
 pub struct MediaInbox {

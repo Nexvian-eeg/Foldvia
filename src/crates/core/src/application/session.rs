@@ -113,6 +113,7 @@ impl Actor {
                 clipboard: clipboard_allowed.then_some(clip_tx),
                 pending_clipboard: None,
                 intent,
+                audio_request: None,
             },
         );
         self.pending.remove(&id);
@@ -151,13 +152,24 @@ async fn run_session(
         None
     };
     let peer = Arc::new(peer);
-    let clipboard = run_clipboard(
-        peer.clone(),
-        clip_requests,
-        epoch,
-        events.clone(),
-        gate.clone(),
-    );
+    let clipboard = async {
+        if let Err(reason) = run_clipboard(
+            peer.clone(),
+            clip_requests,
+            epoch,
+            events.clone(),
+            gate.clone(),
+        )
+        .await
+            && peer.connection.close_reason().is_none()
+        {
+            let _ = events
+                .send((epoch, Event::ClipboardUnavailable(peer.session, reason)))
+                .await;
+        }
+        peer.connection.closed().await;
+        Ok(())
+    };
     let files = run_files(peer.clone(), commands, epoch, events.clone(), gate.clone());
     let mut allow_recovery = true;
     let result = if let Some((control, inbox)) = video {
@@ -184,7 +196,7 @@ async fn run_session(
         tokio::select! {
             result=files=>result,
             result=clipboard=>result,
-            result=crate::video::run(peer.clone(),control,inbox,video_options,gate,status,media_runtime)=>match result {
+            result=crate::video::run(peer.clone(),control,inbox,video_options,gate.clone(),status,media_runtime)=>match result {
                 Ok(crate::video::VideoEnd::Stopped)=>{allow_recovery=false;Ok(())},
                 Ok(crate::video::VideoEnd::ConnectionClosed)=>Ok(()),
                 Err(error)=>{

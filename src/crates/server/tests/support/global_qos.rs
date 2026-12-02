@@ -106,8 +106,64 @@ async fn relay(
         f.controller
             .connect_relay(&offer, permissions, SessionRole::Controller)
     );
-    (Arc::new(h.unwrap()), Arc::new(c.unwrap()))
+    match (h, c) {
+        (Ok(h), Ok(c)) => (Arc::new(h), Arc::new(c)),
+        (h, c) => panic!(
+            "relay setup session={:?} permissions={permissions:?}: host={:?}, controller={:?}",
+            offer.authorization.grant.session,
+            h.as_ref().err(),
+            c.as_ref().err()
+        ),
+    }
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "128 real paired relay handshakes under the shared 40 Mbps impaired WAN; lifecycle stress, no retry"]
+async fn impaired_relay_handshakes_commit_both_roles_without_retry() {
+    for round in 0..32 {
+        let f = Fixture::open_shaped_paths(
+            "127.0.0.1",
+            "127.0.0.1",
+            PERMISSIONS,
+            Some(wan::Conditions {
+                bytes_per_second: Some(40 * 125_000),
+                impaired: true,
+            }),
+        )
+        .await;
+        let mut pairs = Vec::new();
+        for index in 0..4 {
+            let permissions = if index < 2 {
+                PERMISSIONS
+            } else {
+                Permissions {
+                    files: true,
+                    ..Default::default()
+                }
+            };
+            let (mut h, mut c) = relay(&f, permissions, index == 0).await;
+            let mut hc = Arc::get_mut(&mut h).unwrap().take_control().unwrap();
+            let mut cc = Arc::get_mut(&mut c).unwrap().take_control().unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                cc.sender.send(b"controller committed").await.unwrap();
+                assert_eq!(
+                    hc.receiver.receive().await.unwrap().as_ref(),
+                    b"controller committed"
+                );
+                hc.sender.send(b"host committed").await.unwrap();
+                assert_eq!(
+                    cc.receiver.receive().await.unwrap().as_ref(),
+                    b"host committed"
+                );
+            })
+            .await
+            .unwrap();
+            pairs.push((h, c, hc, cc));
+        }
+        println!("impaired handshake lifecycle round {round}: four pairs committed both roles");
+        drop(pairs);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "real four-session shared FIFO WAN matrix with encrypted media and two actual file transfers"]
 async fn four_sessions_share_global_budget_without_starving_media_or_files() {

@@ -26,6 +26,8 @@ jobs:
         run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt --component clippy
       - name: Check architecture boundaries
         run: python tools/check_architecture.py
+      - name: Validate historical relay scenario keys and measurements
+        run: python tools/relay_baseline.py --check docs/benchmarks/weak-network-2026-12-02.raw.json docs/benchmarks/weak-network-2026-12-02.json
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Check all targets

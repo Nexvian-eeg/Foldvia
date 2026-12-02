@@ -50,7 +50,7 @@ impl NetworkLink {
                     let _pending = PendingConnection(Some(connection.clone()));
                     let exchange: Result<(), PeerError> = async {
                         let (mut send, mut receive) = connection.open_bi().await
-                            .map_err(|e| TransportError::Connection(e.to_string()))?;
+                            .map_err(TransportError::from)?;
                         transport::write_control(&mut send, &io.profile.network_hello(
                             &connection, lease.clone(), NetworkAction::Observe,
                         )?).await?;
@@ -177,10 +177,7 @@ impl PeerNode {
             .await?;
         let pending = PendingConnection(Some(connection.clone()));
         let handshake = async {
-            let (mut tx, mut rx) = connection
-                .open_bi()
-                .await
-                .map_err(|e| TransportError::Connection(e.to_string()))?;
+            let (mut tx, mut rx) = connection.open_bi().await.map_err(TransportError::from)?;
             transport::write_control(
                 &mut tx,
                 &self.profile.network_hello(

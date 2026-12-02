@@ -1753,6 +1753,7 @@ name = "foldvia-release-tool"
 version = "0.1.1"
 dependencies = [
  "ed25519-dalek",
+ "foldvia-core",
  "hex",
  "rand 0.8.8",
  "sha2",
@@ -1800,7 +1801,9 @@ dependencies = [
  "chacha20poly1305",
  "foldvia-protocol",
  "hkdf",
+ "hmac",
  "quinn",
+ "quinn-proto",
  "rand 0.8.8",
  "rcgen",
  "rustls",

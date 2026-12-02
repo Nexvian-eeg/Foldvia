@@ -8,6 +8,8 @@ foldvia-protocol.workspace = true
 bytes.workspace = true
 tokio.workspace = true
 quinn.workspace = true
+quinn-proto = { version = "0.11", default-features = false }
+hmac = "0.12"
 rustls.workspace = true
 rcgen.workspace = true
 sha2.workspace = true

@@ -1,18 +1,106 @@
 //! Capacity gate using real accounts, signatures, TCP connections and long polls.
 //! Run in Release; no password bypass or production-only test switch exists.
 use ed25519_dalek::{Signer, SigningKey};
-use foldvia_core::{ServerEndpoint, service::ServiceClient};
+use foldvia_core::{
+    ServerEndpoint,
+    service::{ServiceClient, ServiceError},
+};
 use foldvia_protocol::{DeviceId, network::*, signaling::*};
 use foldvia_server::{AppState, ServerLimits, Store, network::NetworkServer, router};
 use foldvia_transport::{DeviceIdentity, hub::MediaHub, read_control, write_control};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::{Child, Stdio},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
+
+struct PrivateServer {
+    child: Child,
+    executable: PathBuf,
+}
+impl Drop for PrivateServer {
+    fn drop(&mut self) {
+        if self.child.try_wait().is_ok_and(|status| status.is_none()) {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.executable);
+    }
+}
+
+impl PrivateServer {
+    async fn start(root: &Path) -> (Self, std::net::SocketAddr, ServiceClient) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let data = root.join("server");
+        std::fs::create_dir(&data).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // A long-running fixture must not lock Cargo's build output on Windows.
+        // Use the exact built binary in its owned directory, without rebuilding
+        // or changing the server's runtime behavior.
+        let built = Path::new(env!("CARGO_BIN_EXE_foldvia-server"));
+        let executable = root.join(built.file_name().unwrap());
+        std::fs::copy(built, &executable).unwrap();
+        let mut command = std::process::Command::new(&executable);
+        command
+            .env("FOLDVIA_BIND", address.to_string())
+            .env("FOLDVIA_QUIC_BIND", "127.0.0.1:0")
+            .env("FOLDVIA_MEDIA_BIND", "127.0.0.1:0")
+            .env("FOLDVIA_DATA", data)
+            .env("RUST_LOG", "info")
+            .stdin(Stdio::null())
+            .stdout(std::fs::File::create(root.join("server.stdout")).unwrap())
+            .stderr(std::fs::File::create(root.join("server.stderr")).unwrap());
+        for name in [
+            "FOLDVIA_MAX_ACCOUNTS",
+            "FOLDVIA_MAX_ONLINE_DEVICES",
+            "FOLDVIA_MAX_REMOTE_SESSIONS",
+            "FOLDVIA_MAX_PENDING_CHALLENGES",
+            "FOLDVIA_DEVICES_PER_ACCOUNT",
+            "FOLDVIA_LOGINS_PER_ACCOUNT",
+            "FOLDVIA_PASSWORD_WORKERS",
+        ] {
+            command.env_remove(name);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+        }
+        let mut child = Self {
+            child: command.spawn().unwrap(),
+            executable,
+        };
+        let endpoint = ServerEndpoint::parse(&format!("http://{address}")).unwrap();
+        let api = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                assert!(
+                    child.child.try_wait().unwrap().is_none(),
+                    "private capacity server stopped"
+                );
+                match ServiceClient::connect(endpoint.clone(), None).await {
+                    Ok(api) => break api,
+                    Err(ServiceError::Network(_)) => {
+                        tokio::time::sleep(Duration::from_millis(25)).await
+                    }
+                    Err(error) => panic!("private capacity server: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("private capacity server did not start");
+        (child, address, api)
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 12)]
 #[ignore = "release capacity gate: 2000 accounts, QUIC observers and native UDP probes held for 45 seconds"]
@@ -23,45 +111,71 @@ async fn two_thousand_authenticated_accounts_remain_online() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../verification/capacity");
     std::fs::create_dir_all(&root).unwrap();
     let suffix = hex::encode(rand::random::<[u8; 8]>());
-    let db = rusqlite::Connection::open(root.join(format!("{suffix}.sqlite3"))).unwrap();
-    let mut state = AppState::new(Store::with_limits(db, ServerLimits::default()).unwrap());
-    let _network = NetworkServer::start(
-        &mut state,
-        "127.0.0.1:0".parse().unwrap(),
-        "127.0.0.1:0".parse().unwrap(),
-    )
-    .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = router(state.clone());
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
-    let api = ServiceClient::connect(
-        ServerEndpoint::parse(&format!("http://{address}")).unwrap(),
-        None,
-    )
-    .await
-    .unwrap();
+    let root = root.join(suffix);
+    std::fs::create_dir(&root).unwrap();
+    let external = std::env::var_os("FOLDVIA_CAPACITY_SERVER_PROCESS").is_some();
+    let mut child = None;
+    let mut in_process = None;
+    let (address, api) = if external {
+        let (server, address, api) = PrivateServer::start(&root).await;
+        child = Some(server);
+        (address, api)
+    } else {
+        let db = rusqlite::Connection::open(root.join("server.sqlite3")).unwrap();
+        let mut state = AppState::new(Store::with_limits(db, ServerLimits::default()).unwrap());
+        let network = NetworkServer::start(
+            &mut state,
+            "127.0.0.1:0".parse().unwrap(),
+            "127.0.0.1:0".parse().unwrap(),
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = router(state.clone());
+        let http = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let api = ServiceClient::connect(
+            ServerEndpoint::parse(&format!("http://{address}")).unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+        in_process = Some((state, network, http));
+        (address, api)
+    };
     let (reliable, native, certificate) = api.network_addresses().await.unwrap()[0];
-    // Multiplex test clients on one endpoint to isolate server connection costs.
-    // Native UDP retains a distinct production MediaHub/socket for every device.
-    let endpoint = foldvia_transport::client("127.0.0.1:0".parse().unwrap(), certificate).unwrap();
+    // Keep one shared client endpoint as the reference. Sharding identifies
+    // generator contention without changing accounts, connections or traffic.
+    let endpoint_count: usize = std::env::var("FOLDVIA_CAPACITY_CLIENT_ENDPOINTS")
+        .map_or(1, |value| {
+            value.parse().expect("numeric client endpoint count")
+        });
+    assert!((1..=8).contains(&endpoint_count));
+    let hold_windows: usize = std::env::var("FOLDVIA_CAPACITY_HOLD_WINDOWS").map_or(1, |value| {
+        value.parse().expect("numeric capacity hold window count")
+    });
+    assert!((1..=160).contains(&hold_windows));
+    let endpoints: Vec<_> = (0..endpoint_count)
+        .map(|_| foldvia_transport::client("127.0.0.1:0".parse().unwrap(), certificate).unwrap())
+        .collect();
     let cursor = Arc::new(AtomicUsize::new(0));
     let heartbeats = Arc::new(AtomicUsize::new(0));
     let failures = Arc::new(AtomicUsize::new(0));
     let observations = Arc::new(AtomicUsize::new(0));
     let observer_failures = Arc::new(AtomicUsize::new(0));
+    let initialized = Arc::new(AtomicUsize::new(0));
     let mut workers = tokio::task::JoinSet::new();
     let started = Instant::now();
-    for _ in 0..8 {
+    for worker in 0..8 {
         let api = api.clone();
         let cursor = cursor.clone();
         let heartbeats = heartbeats.clone();
         let failures = failures.clone();
-        let endpoint = endpoint.clone();
+        let endpoint = endpoints[worker % endpoint_count].clone();
         let observations = observations.clone();
         let observer_failures = observer_failures.clone();
+        let initialized = initialized.clone();
         workers.spawn(async move {
             let mut clients = Vec::new();
             loop {
@@ -73,6 +187,7 @@ async fn two_thousand_authenticated_accounts_remain_online() {
                     name: format!("capacity-{index:04}"),
                     password: hex::encode(rand::random::<[u8; 32]>()),
                 };
+                let setup = Instant::now();
                 let account = loop {
                     match api.login(&request, true).await {
                         Ok(a) => break a,
@@ -82,6 +197,7 @@ async fn two_thousand_authenticated_accounts_remain_online() {
                         Err(e) => panic!("create {index}: {e}"),
                     }
                 };
+                let login_ms = setup.elapsed().as_millis();
                 let key = SigningKey::generate(&mut rand::rngs::OsRng);
                 let noise = DeviceIdentity::generate().unwrap();
                 let descriptor = DeviceDescriptor {
@@ -100,13 +216,20 @@ async fn two_thousand_authenticated_accounts_remain_online() {
                 api.bind(&registration.lease, &descriptor, &key, &account.token)
                     .await
                     .unwrap();
+                let bind_ms = setup.elapsed().as_millis();
                 let api = api.clone();
                 let lease = registration.lease;
                 let connection = endpoint
                     .connect(reliable, "remotelink")
                     .unwrap()
                     .await
-                    .unwrap_or_else(|error| panic!("QUIC observer {index}: {error}"));
+                    .unwrap_or_else(|error| panic!(
+                        "QUIC observer {index}, worker {worker}: {error}; login={login_ms}ms bound={bind_ms}ms total={}ms client_endpoints={endpoint_count} completed={} local_endpoint={:?}",
+                        setup.elapsed().as_millis(),
+                        observations.load(Ordering::Relaxed),
+                        endpoint.stats()
+                    ));
+                let quic_ms = setup.elapsed().as_millis();
                 let (mut send, mut receive) = connection.open_bi().await.unwrap();
                 let mut hello = NetworkHello {
                     lease: lease.clone(),
@@ -130,10 +253,11 @@ async fn two_thousand_authenticated_accounts_remain_online() {
                     media.local_addr().unwrap()
                 );
                 observations.fetch_add(1, Ordering::Relaxed);
+                initialized.fetch_add(1, Ordering::Relaxed);
                 if index.is_multiple_of(100) {
                     println!(
-                        "established network observer {index}; completed probes {}",
-                        observations.load(Ordering::Relaxed)
+                        "established network observer {index}; completed probes {}; cumulative login={login_ms}ms bind={bind_ms}ms quic={quic_ms}ms udp={}ms",
+                        observations.load(Ordering::Relaxed), setup.elapsed().as_millis()
                     );
                 }
                 let completed = observations.clone();
@@ -180,49 +304,76 @@ async fn two_thousand_authenticated_accounts_remain_online() {
     }
     let mut clients = Vec::new();
     while let Some(worker) = workers.join_next().await {
+        if worker.is_err() {
+            if let Some((state, network, _)) = &in_process {
+                eprintln!(
+                    "setup stopped with directory={:?}, listener={:?}",
+                    state.online_devices(),
+                    network.quic_stats()
+                );
+            }
+            eprintln!(
+                "{} authenticated observers fully initialized",
+                initialized.load(Ordering::Relaxed)
+            );
+        }
         clients.extend(worker.unwrap());
     }
     let setup_seconds = started.elapsed().as_secs_f64();
     assert_eq!(clients.len(), 2000);
-    assert_eq!(state.online_devices().unwrap(), 2000);
-    let observations_at_hold = observations.load(Ordering::Relaxed);
+    if let Some((state, _, _)) = &in_process {
+        assert_eq!(state.online_devices().unwrap(), 2000);
+    }
     println!(
-        "2000 authenticated accounts, QUIC observers and native UDP sockets established; holding for 45 seconds"
+        "2000 authenticated accounts, QUIC observers and native UDP sockets established; holding for {hold_windows} × 45 seconds"
     );
     let http = reqwest::Client::new();
     let mut latencies = Vec::new();
     let hold = Instant::now();
-    while hold.elapsed() < Duration::from_secs(45) {
-        let probe = Instant::now();
-        http.post(format!("http://{address}/remotelink/server/status"))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap();
-        latencies.push(probe.elapsed().as_micros() as u64);
-        assert_eq!(state.online_devices().unwrap(), 2000);
-        assert_eq!(failures.load(Ordering::Relaxed), 0);
-        assert_eq!(observer_failures.load(Ordering::Relaxed), 0);
+    for window in 1..=hold_windows {
+        let start = Instant::now();
+        let observations_before = observations.load(Ordering::Relaxed);
+        let heartbeats_before = heartbeats.load(Ordering::Relaxed);
+        while start.elapsed() < Duration::from_secs(45) {
+            let probe = Instant::now();
+            http.post(format!("http://{address}/remotelink/server/status"))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+            latencies.push(probe.elapsed().as_micros() as u64);
+            if let Some((state, _, _)) = &in_process {
+                assert_eq!(state.online_devices().unwrap(), 2000);
+            }
+            if let Some(child) = &mut child {
+                assert!(child.child.try_wait().unwrap().is_none());
+            }
+            assert_eq!(failures.load(Ordering::Relaxed), 0);
+            assert_eq!(observer_failures.load(Ordering::Relaxed), 0);
+            assert!(clients.iter().all(|(heartbeat, observer)| {
+                !heartbeat.is_finished() && !observer.is_finished()
+            }));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let polls = heartbeats.load(Ordering::Relaxed) - heartbeats_before;
+        let renewals = observations.load(Ordering::Relaxed) - observations_before;
         assert!(
-            clients
-                .iter()
-                .all(|(heartbeat, observer)| !heartbeat.is_finished() && !observer.is_finished())
+            polls >= 4000 && renewals >= 4000,
+            "hold window {window}: {polls} polls, {renewals} UDP observations"
         );
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        println!("hold window {window}/{hold_windows}: {polls} polls, {renewals} UDP observations");
     }
     latencies.sort_unstable();
-    let p95 = latencies[(latencies.len() - 1) * 95 / 100];
-    assert!(heartbeats.load(Ordering::Relaxed) >= 4000);
-    assert!(observations.load(Ordering::Relaxed) >= observations_at_hold + 4000);
+    let p95 = latencies[(latencies.len() * 95).div_ceil(100) - 1];
     assert!(
         p95 < 500_000,
         "health p95 exceeded 500 ms under 2000 online accounts"
     );
-    let report = serde_json::json!({"scope":"real HTTP/Argon2id/SQLite, signed QUIC observers and 2000 production native UDP hubs; server and clients in one local process, test QUIC clients share one endpoint", "accounts_online":2000,"authenticated_quic_observers":2000,"native_udp_sockets":2000,"completed_native_observations":observations.load(Ordering::Relaxed),"native_observation_failures":observer_failures.load(Ordering::Relaxed),"setup_seconds":setup_seconds,"hold_seconds":hold.elapsed().as_secs_f64(),"completed_long_polls":heartbeats.load(Ordering::Relaxed),"heartbeat_failures":failures.load(Ordering::Relaxed),"status_p95_us":p95});
+    let report = serde_json::json!({"scope":"real HTTP/Argon2id/SQLite, signed QUIC observers and 2000 production native UDP hubs on loopback", "server_process_separate":external,"server_directory_count_checked":!external,"client_endpoints":endpoint_count,"accounts_online":2000,"authenticated_quic_observers":2000,"native_udp_sockets":2000,"completed_native_observations":observations.load(Ordering::Relaxed),"native_observation_failures":observer_failures.load(Ordering::Relaxed),"setup_seconds":setup_seconds,"hold_windows":hold_windows,"hold_seconds":hold.elapsed().as_secs_f64(),"completed_long_polls":heartbeats.load(Ordering::Relaxed),"heartbeat_failures":failures.load(Ordering::Relaxed),"status_p95_us":p95});
     println!("{report}");
     std::fs::write(
-        root.join("2000-online-report.json"),
+        root.join("2000-online.json"),
         serde_json::to_vec_pretty(&report).unwrap(),
     )
     .unwrap();
@@ -230,6 +381,10 @@ async fn two_thousand_authenticated_accounts_remain_online() {
         heartbeat.abort();
         observer.abort();
     }
-    endpoint.close(0u32.into(), b"capacity verification complete");
-    server.abort();
+    for endpoint in endpoints {
+        endpoint.close(0u32.into(), b"capacity verification complete");
+    }
+    if let Some((_, _, http)) = in_process {
+        http.abort();
+    }
 }

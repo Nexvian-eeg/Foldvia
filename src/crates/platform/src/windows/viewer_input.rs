@@ -73,6 +73,29 @@ impl ViewerInput {
     }
 }
 pub(super) unsafe fn message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+    if matches!(
+        message,
+        WM_KEYDOWN
+            | WM_KEYUP
+            | WM_SYSKEYDOWN
+            | WM_SYSKEYUP
+            | WM_CHAR
+            | WM_SYSCHAR
+            | WM_MOUSEMOVE
+            | WM_LBUTTONDOWN
+            | WM_LBUTTONUP
+            | WM_RBUTTONDOWN
+            | WM_RBUTTONUP
+            | WM_MBUTTONDOWN
+            | WM_MBUTTONUP
+            | WM_XBUTTONDOWN
+            | WM_XBUTTONUP
+            | WM_MOUSEWHEEL
+            | WM_MOUSEHWHEEL
+    ) && unsafe { GetMessageExtraInfo() }.0 as usize == super::input::injection_marker()
+    {
+        return true;
+    }
     let raw = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
     if raw == 0 {
         return false;
@@ -221,6 +244,34 @@ pub(super) unsafe fn message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 mod tests {
     use super::*;
     use foldvia_protocol::input::Point;
+    #[test]
+    fn native_extra_info_excludes_only_this_process_injection() {
+        struct ExtraInfo(LPARAM);
+        impl Drop for ExtraInfo {
+            fn drop(&mut self) {
+                unsafe {
+                    SetMessageExtraInfo(self.0);
+                }
+            }
+        }
+        let marker = super::super::input::injection_marker();
+        let _restore = ExtraInfo(unsafe { SetMessageExtraInfo(LPARAM(marker as isize)) });
+        for event in [
+            WM_MOUSEMOVE,
+            WM_LBUTTONDOWN,
+            WM_LBUTTONUP,
+            WM_MOUSEWHEEL,
+            WM_KEYDOWN,
+            WM_KEYUP,
+            WM_CHAR,
+        ] {
+            assert!(unsafe { message(HWND::default(), event, WPARAM(0), LPARAM(0)) });
+        }
+        unsafe {
+            SetMessageExtraInfo(LPARAM((marker ^ 1) as isize));
+        }
+        assert!(!unsafe { message(HWND::default(), WM_LBUTTONDOWN, WPARAM(0), LPARAM(0)) });
+    }
     #[test]
     fn moves_coalesce_without_crossing_edges_and_overflow_is_explicit() {
         let mut input = ViewerInput::new((1920, 1080));

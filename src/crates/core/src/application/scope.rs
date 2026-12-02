@@ -141,9 +141,31 @@ impl Actor {
     pub(super) fn poll(&mut self, delay: Duration) {
         if let Some(node) = self.node.clone() {
             let wait_seconds = if self.pending.is_empty() { 15 } else { 0 };
+            let pending: Vec<_> = self.pending.keys().copied().collect();
             self.jobs.spawn(async move {
                 tokio::time::sleep(delay).await;
-                Event::Poll(node.api().poll(&node.lease, wait_seconds).await)
+                let result = node.api().poll(&node.lease, wait_seconds).await;
+                let mut ended = Vec::new();
+                if let Ok(queue) = &result {
+                    for id in pending {
+                        // Absence from a byte-bounded page is not cancellation.
+                        // Reconcile only missing local prompts against authority;
+                        // the common case needs no extra request or local timer.
+                        if queue.offers.iter().any(|o| o.authorization.grant.session == id) {
+                            continue;
+                        }
+                        match node.api().host_admission(&node.lease, id).await {
+                            Ok(Admission::Pending) => {}
+                            Ok(_) => ended.push(id),
+                            // Poll just authenticated this lease. The host
+                            // inspection API returns 401 when a cancelled
+                            // session record no longer exists as well.
+                            Err(ServiceError::Rejected(401)) => ended.push(id),
+                            Err(error) => tracing::debug!(?id, %error, "pending consent reconciliation unavailable"),
+                        }
+                    }
+                }
+                Event::Poll(result, ended)
             });
         }
     }

@@ -97,8 +97,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_clipboard_banner_size("65536".into());
     ui.set_pending(ModelRc::new(VecModel::from(vec![PendingItem {
         id: "00000000000000000000000000000009".into(),
-        title: "wushanglin · 工位电脑".into(),
+        title: "测试用户 · 工位电脑".into(),
         permissions: "桌面控制（含键鼠）、文件访问、文本剪贴板（接收需确认）".into(),
+        control: true,
+        files: true,
+        clipboard: true,
+        audio: false,
     }])));
     ui.set_account_name("wushanglin".into());
     ui.set_devices(ModelRc::new(VecModel::from(vec![

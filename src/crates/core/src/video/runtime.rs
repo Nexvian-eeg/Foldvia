@@ -180,6 +180,7 @@ impl ReceiverStats {
 }
 struct Session {
     commands: Option<mpsc::Receiver<super::Command>>,
+    notices: Option<mpsc::Sender<super::Notice>>,
     audio: audio::Audio,
     link: Arc<MediaLink>,
     peer: Arc<ConnectedPeer>,
@@ -215,6 +216,13 @@ struct Session {
     demand_bytes: u64,
     scheduled: u64,
     presented: u64,
+    decoded: u64,
+    first_present_us: Option<u64>,
+    last_present: Option<Instant>,
+    present_intervals: Vec<u32>,
+    capture_counts: Option<[u64; 3]>,
+    encoded_bytes: u64,
+    video_wire_bytes: u64,
     dropped: u64,
     encoded: u64,
     keyframes: u64,
@@ -284,6 +292,7 @@ pub async fn run(
     let now = Instant::now();
     let mut session = Session {
         commands: runtime.commands,
+        notices: runtime.notices,
         audio: audio::Audio::new(runtime.services.audio, peer.permissions().audio, host),
         link: peer.media().map_err(|e| e.to_string())?.clone(),
         stats: ReceiverStats::new(now, peer.connection.stats().udp_rx.bytes),
@@ -319,6 +328,13 @@ pub async fn run(
         demand_bytes: 0,
         scheduled: 0,
         presented: 0,
+        decoded: 0,
+        first_present_us: None,
+        last_present: None,
+        present_intervals: Vec::new(),
+        capture_counts: None,
+        encoded_bytes: 0,
+        video_wire_bytes: 0,
         dropped: 0,
         encoded: 0,
         keyframes: 0,
@@ -338,6 +354,14 @@ pub async fn run(
         session.phase = Phase::Starting;
     }
     let result = session.drive(&mut incoming, &mut received, &mut jobs).await;
+    // Reliable closure can race any media send, not only the receive/control
+    // branches. Classify at the point drive ends, before native cleanup can
+    // change connection state; an unexplained State on a live carrier stays an
+    // error instead of being hidden as a normal stop.
+    let result = match result {
+        Err(VideoError::Transport(error)) => session.control_failure(error),
+        other => other,
+    };
     if matches!(result, Ok(VideoEnd::Stopped)) && session.peer.connection.close_reason().is_none() {
         let _ = tokio::time::timeout(Duration::from_millis(500), async {
             session
@@ -373,28 +397,19 @@ pub async fn run(
     result
 }
 impl Session {
-    /// Session-scoped audio authority. The actor never infers audio state from
-    /// settings: every transition here is an explicit user action for this
-    /// session and is reported back to the core through `Notice`.
+    async fn audio_notice(&self, notice: super::Notice) {
+        if let Some(sender) = &self.notices {
+            let _ = sender.send(notice).await;
+        }
+    }
+    /// Control only capabilities admitted by this carrier. Adding authority
+    /// belongs to the actor's fresh signed-session workflow.
     async fn command(&mut self, command: super::Command) -> Result<(), VideoError> {
         match command {
-            super::Command::RetryAudio if self.phase == Phase::Streaming => {
+            super::Command::RetryAudio
+                if self.phase == Phase::Streaming && self.audio.enabled() =>
+            {
                 self.audio.retry(&self.control)?;
-            }
-            super::Command::RequestAudio => {
-                if !self.host && self.phase == Phase::Streaming && !self.audio.enabled() {
-                    self.audio.request(&self.control)?;
-                }
-            }
-            super::Command::AllowAudio => {
-                if self.host && self.phase == Phase::Streaming {
-                    self.audio.authorize(&self.control)?;
-                }
-            }
-            super::Command::DenyAudio => {
-                if self.host {
-                    self.audio.deny(&self.control)?;
-                }
             }
             super::Command::RevokeAudio => {
                 if self.host {
@@ -473,7 +488,8 @@ impl Session {
                         return Ok(VideoEnd::Stopped);
                     }
                 }
-                Input::Packet(packet) => self.packet(packet?).await?,
+                Input::Packet(Ok(packet)) => self.packet(packet).await?,
+                Input::Packet(Err(error)) => return self.control_failure(error),
                 Input::Codec(Some(event)) => {
                     if !self.codec(event).await? {
                         return Ok(VideoEnd::Stopped);
@@ -518,7 +534,8 @@ impl Session {
                         PacketKind::Fec => Purpose::Fec,
                     };
                     let sent_us = self.started.elapsed().as_micros() as u64;
-                    self.link.send_timed(purpose, sent_us, &packet.data).await?;
+                    let bytes = self.link.send_timed(purpose, sent_us, &packet.data).await?;
+                    self.video_wire_bytes += bytes as u64;
                     self.delivery.sent(sent_us, Instant::now());
                 }
                 Input::Tick => self.tick().await?,
@@ -526,8 +543,13 @@ impl Session {
         }
     }
     fn control_failure(&self, error: TransportError) -> Result<VideoEnd, VideoError> {
-        if matches!(error, TransportError::Connection(_) | TransportError::Io(_))
-            && self.peer.connection.close_reason().is_some()
+        if matches!(
+            error,
+            TransportError::Connection(_)
+                | TransportError::Quic(_)
+                | TransportError::Io(_)
+                | TransportError::State
+        ) && self.peer.connection.close_reason().is_some()
         {
             return Ok(VideoEnd::ConnectionClosed);
         }
@@ -536,9 +558,17 @@ impl Session {
     async fn control(&mut self, message: VideoControl) -> Result<bool, VideoError> {
         let now = Instant::now();
         match message {
+            // Legacy in-band requests cannot change the permissions already
+            // admitted by the carrier. The app obtains a fresh signed session.
+            VideoControl::AudioRequest if self.host => {
+                self.send_control(VideoControl::AudioDenied).await?;
+            }
+            // Legacy messages cannot extend the carrier's signed authority.
+            VideoControl::AudioGrant | VideoControl::AudioDenied if !self.host => {}
             VideoControl::AudioRetry { generation }
                 if self.host
                     && generation == self.audio.generation()
+                    && self.audio.enabled()
                     && self.phase == Phase::Streaming =>
             {
                 self.audio.retry(&self.control)?
@@ -548,7 +578,13 @@ impl Session {
             audio @ (VideoControl::AudioStart { .. }
             | VideoControl::AudioReady { .. }
             | VideoControl::AudioStop { .. }
-            | VideoControl::AudioFailure { .. }) => self.audio.control(audio)?,
+            | VideoControl::AudioFailure { .. }) => {
+                let enabled = self.audio.enabled();
+                self.audio.control(audio, &self.control)?;
+                if enabled && !self.audio.enabled() {
+                    self.audio_notice(super::Notice::AudioRevoked).await;
+                }
+            }
             VideoControl::InputStatus {
                 generation,
                 blocked,
@@ -654,7 +690,7 @@ impl Session {
                 self.phase_at = now;
             }
             VideoControl::Pause if self.host => {
-                self.audio.stop(&self.control)?;
+                self.audio.suspend();
                 if !self.source_initializing {
                     self.worker.send(codec::Command::PauseSource)?;
                 }
@@ -781,13 +817,14 @@ impl Session {
             if self.codec_bytes + bytes > foldvia_media::MAX_ASSEMBLY_BYTES {
                 // The decoder really is behind: reset it and ask for a keyframe.
                 self.recover_decoder().await?;
-            } else if !self.worker.try_decode(frame, self.decoder_epoch) {
-                // The decode queue is momentarily full. That is ordinary
-                // backpressure, not decoder desynchronisation: dropping one
-                // frame keeps every queued frame and the decoder generation,
-                // while a reset here would discard all in-flight pictures and
-                // trigger an extra IDR.
+                break;
+            } else if !self.worker.try_decode(frame, self.decoder_epoch)? {
                 self.dropped += 1;
+                // The wire does not identify disposable frames. Discard the
+                // remainder of this drained batch, whose dependency checks
+                // assumed this frame reached the decoder.
+                self.recover_decoder().await?;
+                break;
             } else {
                 self.codec_bytes += bytes;
             }
@@ -952,6 +989,7 @@ impl Session {
                     return Ok(true);
                 }
                 self.source_initializing = false;
+                self.capture_counts = None;
                 if self.phase == Phase::Paused {
                     self.worker.send(codec::Command::PauseSource)?;
                     return Ok(true);
@@ -991,6 +1029,9 @@ impl Session {
                 }
             }
             codec::Event::ViewerPaused(paused) if !self.host => {
+                if paused {
+                    self.audio.suspend();
+                }
                 self.send_control(if paused {
                     VideoControl::Pause
                 } else {
@@ -1007,14 +1048,37 @@ impl Session {
             codec::Event::Presented {
                 sequence,
                 decode_us,
+                at,
+                decoded,
             } => {
                 if sequence == 0 {
                     return Err("无效显示帧序号。".into());
                 }
                 self.presented += 1;
+                self.decoded = decoded;
+                self.first_present_us.get_or_insert_with(|| {
+                    at.saturating_duration_since(self.started).as_micros() as u64
+                });
+                if let Some(previous) = self.last_present.replace(at)
+                    && self.present_intervals.len() < 256
+                {
+                    self.present_intervals.push(
+                        at.saturating_duration_since(previous)
+                            .as_micros()
+                            .min(u32::MAX as u128) as u32,
+                    );
+                }
                 if self.decode_times.len() < 256 {
                     self.decode_times.push(decode_us);
                 }
+            }
+            codec::Event::CaptureCounters {
+                generation,
+                received,
+                delivered,
+                replaced,
+            } if self.host && generation == self.generation => {
+                self.capture_counts = Some([received, delivered, replaced]);
             }
             codec::Event::Consumed { epoch, bytes } => {
                 if epoch == self.decoder_epoch {
@@ -1060,6 +1124,7 @@ impl Session {
                     return Ok(true);
                 }
                 self.encoded += 1;
+                self.encoded_bytes += data.len() as u64;
                 self.keyframes += u64::from(keyframe);
                 if self.encode_times.len() < 256 {
                     self.encode_times.push(
@@ -1271,6 +1336,14 @@ impl Session {
                     decoder_resets = self.decoder_resets, udp_overruns = self.link.queue_overruns(),
                     receive_capacity_drops = self.receive_capacity_drops,
                     "media status");
+                self.present_intervals.sort_unstable();
+                let interval_count = self.present_intervals.len();
+                let interval_percentile = |percent: usize| {
+                    (interval_count > 0).then(|| {
+                        self.present_intervals[(interval_count * percent).div_ceil(100) - 1]
+                    })
+                };
+                let budget = self.media.as_ref().map(|m| m.budget(now));
                 let _ = self.status.try_send(VideoStatus {
                     codec: self.format.as_ref().map(|f| f.codec),
                     path_send_failures: self.link.path_send_failures(),
@@ -1283,6 +1356,14 @@ impl Session {
                     fps: format.fps,
                     bitrate: format.bitrate,
                     presented: self.presented,
+                    decoded_frames: self.decoded,
+                    first_present_us: self.first_present_us,
+                    present_interval_count: interval_count,
+                    present_interval_p95_us: interval_percentile(95),
+                    present_interval_p99_us: interval_percentile(99),
+                    capture_counts: self.capture_counts,
+                    encoded_video_bytes: self.encoded_bytes,
+                    sent_video_and_fec_wire_bytes: self.video_wire_bytes,
                     scheduled_frames: self.scheduled,
                     deadline_drops: self.dropped,
                     encoded_frames: self.encoded,
@@ -1291,14 +1372,13 @@ impl Session {
                     decoder_resets: self.decoder_resets,
                     capture_encode_p95_us: percentile(&mut self.encode_times),
                     decode_present_p95_us: percentile(&mut self.decode_times),
-                    media_budget_bytes_per_second: self
-                        .media
-                        .as_ref()
-                        .map_or(0, |m| m.budget(now).media_bytes_per_second),
+                    media_budget_bytes_per_second: budget.map_or(0, |b| b.media_bytes_per_second),
+                    bulk_budget_bytes_per_second: budget.map_or(0, |b| b.bulk_bytes_per_second),
                     udp_overruns: self.link.queue_overruns(),
                     receive_capacity_drops: self.receive_capacity_drops,
                     input_blocked: self.input_blocked,
                 });
+                self.present_intervals.clear();
             }
             self.last_status = now;
         }

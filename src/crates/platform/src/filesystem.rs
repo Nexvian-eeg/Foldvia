@@ -1,5 +1,7 @@
 use crate::PlatformError;
 use std::{
+    collections::BTreeMap,
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -13,41 +15,78 @@ pub struct DirectoryEntry {
     pub bytes: u64,
 }
 
-/// Lists a local directory without recursing. The result is capped so a single
-/// huge directory cannot allocate an unbounded UI model on the interface
-/// thread; users can still navigate by path or pick a subdirectory. Entries are
-/// sorted with directories first and names compared case-insensitively.
-pub fn list(path: &Path) -> Result<Vec<DirectoryEntry>, PlatformError> {
-    let entries = fs::read_dir(path)?;
-    let mut result = Vec::new();
-    for entry in entries.flatten() {
-        if result.len() >= 2000 {
-            break;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.is_empty() {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
+type EntryKey = (bool, String, OsString);
+
+pub struct DirectoryCursor {
+    path: PathBuf,
+    after: EntryKey,
+}
+
+pub struct DirectoryPage {
+    pub entries: Vec<DirectoryEntry>,
+    pub next: Option<DirectoryCursor>,
+    pub unreadable: usize,
+}
+
+/// Directory-first keyset pagination with bounded memory. Re-reading the
+/// directory permits navigating a changing filesystem without keeping a
+/// long-running OS handle open. This must run off the UI thread.
+pub fn list_page(
+    path: &Path,
+    cursor: Option<&DirectoryCursor>,
+) -> Result<DirectoryPage, PlatformError> {
+    const PAGE_SIZE: usize = 2000;
+    if cursor.is_some_and(|cursor| cursor.path != path) {
+        return Err(PlatformError::Native(
+            "directory cursor belongs to another path".into(),
+        ));
+    }
+    let mut items = BTreeMap::new();
+    let mut unreadable = 0;
+    let mut more = false;
+    for entry in fs::read_dir(path)? {
+        let Ok((entry, metadata)) =
+            entry.and_then(|entry| entry.metadata().map(|metadata| (entry, metadata)))
+        else {
+            unreadable += 1;
             continue;
         };
-        result.push(DirectoryEntry {
-            name,
-            path: entry.path(),
-            directory: metadata.is_dir(),
-            bytes: if metadata.is_file() {
-                metadata.len()
-            } else {
-                0
+        let original = entry.file_name();
+        let name = original.to_string_lossy().into_owned();
+        let key = (!metadata.is_dir(), name.to_lowercase(), original);
+        if cursor.is_some_and(|cursor| key <= cursor.after) {
+            continue;
+        }
+        items.insert(
+            key,
+            DirectoryEntry {
+                name,
+                path: entry.path(),
+                directory: metadata.is_dir(),
+                bytes: if metadata.is_file() {
+                    metadata.len()
+                } else {
+                    0
+                },
             },
-        });
+        );
+        if items.len() > PAGE_SIZE {
+            items.pop_last();
+            more = true;
+        }
     }
-    result.sort_by(|a, b| {
-        b.directory
-            .cmp(&a.directory)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    Ok(result)
+    let next = items
+        .last_key_value()
+        .filter(|_| more)
+        .map(|(key, _)| DirectoryCursor {
+            path: path.to_owned(),
+            after: key.clone(),
+        });
+    Ok(DirectoryPage {
+        entries: items.into_values().collect(),
+        next,
+        unreadable,
+    })
 }
 #[cfg(windows)]
 pub fn roots() -> Result<Vec<String>, PlatformError> {

@@ -142,7 +142,7 @@ impl Drop for ReliableStreams {
     }
 }
 fn connection_error(e: quinn::ConnectionError) -> PeerError {
-    transport::TransportError::Connection(e.to_string()).into()
+    transport::TransportError::from(e).into()
 }
 async fn authenticate(
     i: Arc<Identity>,

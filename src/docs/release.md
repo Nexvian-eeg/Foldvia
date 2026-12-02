@@ -61,11 +61,11 @@ cargo run -p foldvia-release-tool -- verify dist\Foldvia-Setup-0.1.0-x64.exe dis
 cd src
 cargo build --workspace --release --locked
 Get-Item target/release/foldvia-client.exe, target/release/foldvia-server.exe
-$version = "0.1.0"
+$version = python -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'])"
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" packaging\foldvia-client.iss
 ```
 
-检查 Windows 文件属性中的产品名、文件说明、版本和图标，确认客户端窗口标题、任务栏图标、关于页面与更新界面均显示 Foldvia 品牌。安装包需通过 `foldvia-release-tool` 签名后才能被客户端接受。
+检查 Windows 文件属性中的产品名、文件说明、版本和图标，确认客户端窗口标题、任务栏图标、关于页面与更新界面均显示 Foldvia 品牌。开发包默认生成在 `src/target/installer`。发布流程重新下载草稿中的 EXE 和 SIG，再用 `foldvia-release-tool verify-release <exe> <sig> <version>` 检查更新器的编译期信任根。
 
 ## 首次发布
 

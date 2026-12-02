@@ -15,7 +15,7 @@ use foldvia_protocol::{
     signaling::*,
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::HashMap,
     path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -74,7 +74,6 @@ pub fn start(
         pin: String::new(),
         devices: vec![],
         pending: vec![],
-        audio_request: None,
         sessions: vec![],
         file_browsers: HashMap::new(),
     };
@@ -104,12 +103,11 @@ pub fn start(
             policy_confirmed: None,
             lan: None,
             lan_pending: HashMap::new(),
-            routing: HashSet::new(),
+            routing: HashMap::new(),
             login: LoginState::RestoreSaved,
             pending: HashMap::new(),
             sessions: HashMap::new(),
             recovering: HashMap::new(),
-            audio_requests: VecDeque::new(),
             services: crate::video::Services::default(),
         }
         .run(),
@@ -128,6 +126,7 @@ struct Session {
     clipboard: Option<mpsc::Sender<crate::clipboard::SendText>>,
     pending_clipboard: Option<(u64, zeroize::Zeroizing<String>)>,
     intent: Option<Arc<Intent>>,
+    audio_request: Option<AbortHandle>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -136,6 +135,9 @@ impl Drop for Session {
                 .revoke(&self.connection, b"local session released");
         }
         self.abort.abort();
+        if let Some(request) = self.audio_request.take() {
+            request.abort();
+        }
         if let Some(transfer) = &self.transfer {
             transfer.control.cancel();
         }
@@ -164,14 +166,11 @@ struct Actor {
     policy_confirmed: Option<bool>,
     lan: Option<Arc<crate::lan::LanNode>>,
     lan_pending: HashMap<SessionId, crate::lan::Consent>,
-    routing: HashSet<(SessionId, foldvia_protocol::Route)>,
+    routing: HashMap<(SessionId, foldvia_protocol::Route), u64>,
     login: LoginState,
     pending: HashMap<SessionId, SessionOffer>,
     sessions: HashMap<SessionId, Session>,
     recovering: HashMap<SessionId, Recovering>,
-    /// Incoming audio requests that still wait for a host decision. The UI shows
-    /// the front entry only, so several controllers can ask without losing one.
-    audio_requests: VecDeque<api::AudioRequestView>,
 }
 enum Event {
     LanStarted(
@@ -195,7 +194,7 @@ enum Event {
     ),
     Started(Result<(Arc<PeerNode>, Option<AccountSession>, bool), registration::Failure>),
     RetryRegistration,
-    Poll(Result<HostQueue, ServiceError>),
+    Poll(Result<HostQueue, ServiceError>, Vec<SessionId>),
     Incoming(Result<quinn::Incoming, String>),
     Accepted(Result<Option<ConnectedPeer>, String>),
     Routed(
@@ -205,12 +204,14 @@ enum Event {
     ),
     Operation(Result<Outcome, String>),
     Connected(Result<Outgoing, String>),
+    AudioReplacement(SessionId, tokio::task::Id, Result<Outgoing, String>),
     Restored(SessionId, Result<Outgoing, String>),
     Background(Result<(), String>),
     Policy(bool, Result<(), ServiceError>),
     RetryPolicy,
     Decision(SessionId, bool, Result<(), String>),
     AudioNotice(SessionId, crate::video::Notice),
+    ClipboardUnavailable(SessionId, String),
     Rotated(bool, Result<(), String>),
     Files(SessionId, FileCommand, Result<FileReply, String>),
     FileTransfer(SessionId, TransferId, Result<u64, String>),
@@ -356,20 +357,7 @@ impl Actor {
                 Err(e) => self.snapshot.status = error(e),
             }
         }
-        self.project_audio_requests();
         self.views.send_replace(self.snapshot.clone());
-    }
-    /// The host answers one audio request at a time; keep the rest queued so a
-    /// second controller's request is not silently dropped.
-    fn queue_audio_request(&mut self, request: api::AudioRequestView) {
-        self.audio_requests.retain(|r| r.session != request.session);
-        self.audio_requests.push_back(request);
-    }
-    fn resolve_audio_request(&mut self, session: SessionId) {
-        self.audio_requests.retain(|r| r.session != session);
-    }
-    fn project_audio_requests(&mut self) {
-        self.snapshot.audio_request = self.audio_requests.front().cloned();
     }
     fn rotate(&mut self, foreground: bool) {
         if self.rotating {
@@ -394,34 +382,37 @@ impl Actor {
             });
         }
     }
-    fn decide(&mut self, session: SessionId, allow: bool, foreground: bool) {
+    fn decide(&mut self, session: SessionId, allow: bool, selection: Option<Permissions>) {
         let accepted = allow && !self.settings.block_incoming;
+        let select = |requested: Permissions| {
+            let selection = selection.unwrap_or(requested);
+            let granted = Permissions {
+                control: requested.control && selection.control,
+                audio: requested.control
+                    && selection.control
+                    && requested.audio
+                    && selection.audio
+                    && self.settings.allow_audio
+                    && cfg!(windows),
+                files: requested.files && selection.files,
+                clipboard: requested.clipboard && selection.clipboard,
+            };
+            (accepted && granted != Permissions::default()).then_some(granted)
+        };
         if let Some(request) = self.lan_pending.remove(&session) {
-            let requested = request.permissions;
-            let granted = accepted.then_some(Permissions {
-                audio: requested.audio && self.settings.allow_audio && cfg!(windows),
-                ..requested
-            });
-            let _ = request.decision.send(granted);
+            let _ = request.decision.send(select(request.permissions));
             self.snapshot.status = "局域网请求已处理。".into();
             return;
         }
         let (Some(offer), Some(node)) = (self.pending.get(&session).cloned(), self.node.clone())
         else {
-            if foreground {
-                self.snapshot.busy = false;
-            }
             return;
         };
-        let requested = offer.authorization.grant.permissions;
-        let permissions = accepted.then_some(Permissions {
-            audio: requested.audio && self.settings.allow_audio && cfg!(windows),
-            ..requested
-        });
+        let permissions = select(offer.authorization.grant.permissions);
         self.jobs.spawn(async move {
             Event::Decision(
                 session,
-                foreground,
+                false,
                 node.api()
                     .decide(&node.lease, &offer, permissions)
                     .await
@@ -459,6 +450,7 @@ mod tests {
         let termination = Arc::new(crate::peer::LocalTermination::default());
         let mut jobs = JoinSet::new();
         let abort = jobs.spawn(std::future::pending::<Event>());
+        let audio_request = Some(jobs.spawn(std::future::pending::<Event>()));
         let (media_commands, _) = mpsc::channel(1);
         let control = Transfer::default();
         let session = Session {
@@ -466,6 +458,7 @@ mod tests {
             connection: local.clone(),
             termination: termination.clone(),
             abort,
+            audio_request,
             view: SessionView {
                 audio: false,
                 audio_muted: false,
@@ -506,6 +499,7 @@ mod tests {
         ));
         assert!(!termination.can_restore(&local));
         assert_eq!(control.progress().phase, TransferPhase::Cancelling);
+        assert!(matches!(jobs.join_next().await, Some(Err(error)) if error.is_cancelled()));
         assert!(matches!(jobs.join_next().await, Some(Err(error)) if error.is_cancelled()));
         tokio::time::timeout(Duration::from_secs(2), remote.closed())
             .await

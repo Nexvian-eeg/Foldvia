@@ -47,40 +47,48 @@ pub(super) fn listen(
     port: u16,
 ) -> Result<Vec<tokio::task::JoinHandle<()>>, PeerError> {
     let interfaces = if_addrs::get_if_addrs()?;
-    let v4 = socket(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port), true)?;
-    let mut joined4 = false;
-    for interface in &interfaces {
-        if let IpAddr::V4(ip) = interface.ip()
-            && (!ip.is_loopback() || bind.ip().is_loopback())
-        {
-            match v4.join_multicast_v4(&GROUP4, &ip) {
-                Ok(()) => joined4 = true,
-                Err(e) => tracing::debug!(%ip,%e,"LAN multicast join failed"),
-            }
-        }
-    }
     let mut sockets = Vec::new();
-    if joined4 {
-        sockets.push(UdpSocket::from_std(v4.into())?);
-    }
-    if bind.is_ipv6() {
-        let v6 = socket(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), port), true)?;
-        let mut joined6 = false;
-        let mut indices = Vec::new();
+    match (|| -> Result<_, PeerError> {
+        let v4 = socket(SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port), true)?;
+        let mut joined = false;
         for interface in &interfaces {
-            if interface.ip().is_ipv6()
-                && let Some(index) = interface.index
-                && !indices.contains(&index)
+            if let IpAddr::V4(ip) = interface.ip()
+                && (!ip.is_loopback() || bind.ip().is_loopback())
             {
-                indices.push(index);
-                match v6.join_multicast_v6(&GROUP6, index) {
-                    Ok(()) => joined6 = true,
-                    Err(e) => tracing::debug!(index,%e,"LAN IPv6 multicast join failed"),
+                match v4.join_multicast_v4(&GROUP4, &ip) {
+                    Ok(()) => joined = true,
+                    Err(e) => tracing::debug!(%ip,%e,"LAN multicast join failed"),
                 }
             }
         }
-        if joined6 {
-            sockets.push(UdpSocket::from_std(v6.into())?);
+        Ok(joined.then(|| UdpSocket::from_std(v4.into())).transpose()?)
+    })() {
+        Ok(Some(socket)) => sockets.push(socket),
+        Ok(None) => {}
+        Err(error) => tracing::debug!(%error, "LAN IPv4 listener unavailable"),
+    }
+    if bind.is_ipv6() {
+        match (|| -> Result<_, PeerError> {
+            let v6 = socket(SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), port), true)?;
+            let mut joined = false;
+            let mut indices = Vec::new();
+            for interface in &interfaces {
+                if interface.ip().is_ipv6()
+                    && let Some(index) = interface.index
+                    && !indices.contains(&index)
+                {
+                    indices.push(index);
+                    match v6.join_multicast_v6(&GROUP6, index) {
+                        Ok(()) => joined = true,
+                        Err(e) => tracing::debug!(index,%e,"LAN IPv6 multicast join failed"),
+                    }
+                }
+            }
+            Ok(joined.then(|| UdpSocket::from_std(v6.into())).transpose()?)
+        })() {
+            Ok(Some(socket)) => sockets.push(socket),
+            Ok(None) => {}
+            Err(error) => tracing::debug!(%error, "LAN IPv6 listener unavailable"),
         }
     }
     if sockets.is_empty() {
@@ -142,10 +150,16 @@ pub(super) async fn find(number: &str, port: u16) -> Result<Vec<Candidate>, Peer
     let mut seen = Vec::new();
     for interface in if_addrs::get_if_addrs()? {
         let ip = interface.ip();
-        if ip.is_unspecified() || ip.is_multicast() || seen.contains(&ip) {
+        let source = match ip {
+            IpAddr::V6(ip) if ip.is_unicast_link_local() => {
+                SocketAddrV6::new(ip, 0, 0, interface.index.unwrap_or(0)).into()
+            }
+            _ => SocketAddr::new(ip, 0),
+        };
+        if ip.is_unspecified() || ip.is_multicast() || seen.contains(&source) {
             continue;
         }
-        seen.push(ip);
+        seen.push(source);
         let destination = match ip {
             IpAddr::V4(_) => SocketAddr::new(GROUP4.into(), port),
             IpAddr::V6(_) => SocketAddr::V6(SocketAddrV6::new(
@@ -155,14 +169,14 @@ pub(super) async fn find(number: &str, port: u16) -> Result<Vec<Candidate>, Peer
                 interface.index.unwrap_or(0),
             )),
         };
-        let socket = socket(SocketAddr::new(ip, 0), false)?;
-        if let IpAddr::V4(ip) = ip {
-            socket.set_multicast_if_v4(&ip)?;
-        } else {
-            socket.set_multicast_if_v6(interface.index.unwrap_or(0))?;
-        }
-        let socket = UdpSocket::from_std(socket.into())?;
         jobs.spawn(async move {
+            let socket = socket(source, false)?;
+            if let IpAddr::V4(ip) = ip {
+                socket.set_multicast_if_v4(&ip)?;
+            } else {
+                socket.set_multicast_if_v6(interface.index.unwrap_or(0))?;
+            }
+            let socket = UdpSocket::from_std(socket.into())?;
             socket.send_to(&query, destination).await?;
             let mut candidates = Vec::new();
             let mut buffer = [0; transport::UDP_RECEIVE_BYTES];
@@ -216,7 +230,10 @@ pub(super) async fn find(number: &str, port: u16) -> Result<Vec<Candidate>, Peer
                     }
                 }
             }
-            Ok(Err(e)) => last_error = Some(e),
+            Ok(Err(e)) => {
+                tracing::debug!(%e, "LAN discovery interface unavailable");
+                last_error = Some(e);
+            }
             Err(_) => last_error = Some(PeerError::Unreachable),
         }
     }

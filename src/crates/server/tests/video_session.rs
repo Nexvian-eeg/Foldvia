@@ -29,6 +29,8 @@ use tokio::{
 mod audio_probe;
 #[path = "support/media_recovery.rs"]
 mod media_recovery;
+#[path = "support/visual_probe.rs"]
+mod visual_probe;
 
 mod fixture {
     struct Dpi(windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
@@ -49,7 +51,7 @@ mod fixture {
     }
     use std::{
         sync::{
-            Arc,
+            Arc, Mutex,
             atomic::{AtomicBool, AtomicU64, Ordering},
             mpsc,
         },
@@ -69,12 +71,28 @@ mod fixture {
         core::{BOOL, w},
     };
     unsafe extern "system" fn paint(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-        if message == WM_LBUTTONUP {
+        if message == WM_MOUSEACTIVATE {
+            // The host and viewer normally have independent desktops. Real
+            // injected host clicks must not steal the same-machine viewer's
+            // foreground. Keep ordinary WGC-capturable window styles.
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
+        if message == WM_LBUTTONUP && unsafe { GetMessageExtraInfo() }.0 as usize != LOCAL_STIMULUS
+        {
             let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
             if state != 0 {
                 let observation = unsafe { &*(state as *const InputObservation) };
+                observation
+                    .last_click_at
+                    .store(super::visual_probe::ticks() as u64, Ordering::Release);
                 observation.position.store(lp.0 as u64, Ordering::Release);
                 observation.clicks.fetch_add(1, Ordering::AcqRel);
+                if observation.click_stimulus.load(Ordering::Acquire) {
+                    observation.click_paint.store(true, Ordering::Release);
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
             }
         }
         if message == WM_PAINT {
@@ -103,16 +121,65 @@ mod fixture {
                 }
             }
             unsafe {
+                let state = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+                if state != 0 {
+                    let state = &*(state as *const InputObservation);
+                    if let Some(samples) = state.source.lock().unwrap().as_mut() {
+                        let sequence = if state.changing.load(Ordering::Acquire)
+                            || state.click_paint.swap(false, Ordering::AcqRel)
+                        {
+                            samples.len() as u64 + 1
+                        } else {
+                            samples.last().map_or(1, |(id, _)| *id)
+                        };
+                        let painted = super::visual_probe::ticks();
+                        for (side, code) in [sequence & 63, (sequence >> 6) & 63]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let level = |bits: u64| (32 + 64 * (bits & 3)) as u32;
+                            let color = COLORREF(
+                                level(code) | (level(code >> 2) << 8) | (level(code >> 4) << 16),
+                            );
+                            let center = rect.right / 2;
+                            let marker = RECT {
+                                left: if side == 0 { rect.right / 3 } else { center },
+                                right: if side == 0 {
+                                    center
+                                } else {
+                                    rect.right * 2 / 3
+                                },
+                                top: rect.bottom / 3,
+                                bottom: rect.bottom * 2 / 3,
+                            };
+                            let brush = CreateSolidBrush(color);
+                            FillRect(dc, &marker, brush);
+                            let _ = DeleteObject(brush.into());
+                        }
+                        if samples.last().is_none_or(|(id, _)| *id != sequence) {
+                            samples.push((sequence, painted));
+                        }
+                    }
+                }
                 let _ = EndPaint(hwnd, &ps);
             }
             return LRESULT(0);
         }
         unsafe { DefWindowProcW(hwnd, message, wp, lp) }
     }
+    // The local stimulus and remote host share a cursor on this test desktop.
+    // Never count a local click redirected to the source as remote delivery.
+    const LOCAL_STIMULUS: usize = 0x464f4c44;
+    static TITLE_SIDE: AtomicBool = AtomicBool::new(false);
     #[derive(Default)]
     pub struct InputObservation {
         pub clicks: AtomicU64,
+        pub last_click_at: AtomicU64,
         pub position: AtomicU64,
+        pub source: Mutex<Option<Vec<(u64, i64)>>>,
+        pub changing: AtomicBool,
+        pub click_stimulus: AtomicBool,
+        click_paint: AtomicBool,
     }
     pub struct SourceWindow {
         pub input: Arc<InputObservation>,
@@ -122,7 +189,7 @@ mod fixture {
         thread: Option<thread::JoinHandle<()>>,
     }
     impl SourceWindow {
-        fn visible_at_samples(&self) -> [bool; 4] {
+        pub fn visible_at_samples(&self) -> [bool; 4] {
             let _dpi = Dpi::physical();
             let hwnd = HWND(self.raw as _);
             let mut rect = RECT::default();
@@ -151,7 +218,7 @@ mod fixture {
             unsafe {
                 SetWindowPos(
                     HWND(self.raw as _),
-                    Some(HWND_TOP),
+                    Some(HWND_TOPMOST),
                     0,
                     0,
                     0,
@@ -167,6 +234,9 @@ mod fixture {
             );
         }
         pub fn open() -> Self {
+            Self::open_sized(960, 600)
+        }
+        pub fn open_sized(width: i32, height: i32) -> Self {
             let input = Arc::new(InputObservation::default());
             let recording = input.clone();
             let stop = Arc::new(AtomicBool::new(false));
@@ -189,14 +259,14 @@ mod fixture {
                 assert_ne!(*CLASS.get_or_init(|| unsafe { RegisterClassW(&class) }), 0);
                 let window = unsafe {
                     CreateWindowExW(
-                        WINDOW_EX_STYLE(0),
+                        WINDOW_EX_STYLE::default(),
                         class.lpszClassName,
                         w!("Foldvia live video verification"),
                         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                         80,
                         80,
-                        960,
-                        600,
+                        width,
+                        height,
                         None,
                         None,
                         Some(HINSTANCE(module.0)),
@@ -302,6 +372,18 @@ mod fixture {
     }
     pub struct Viewer(pub isize);
     impl Viewer {
+        pub fn input_state(&self) -> String {
+            let mut cursor = POINT::default();
+            unsafe {
+                GetCursorPos(&mut cursor).unwrap();
+            }
+            format!(
+                "viewer={:?}, foreground={:?}, cursor={cursor:?}, cursor_window={:?}",
+                HWND(self.0 as _),
+                unsafe { GetForegroundWindow() },
+                unsafe { GetAncestor(WindowFromPoint(cursor), GA_ROOT) }
+            )
+        }
         pub fn cover_source(&self) {
             let _dpi = Dpi::physical();
             unsafe {
@@ -358,6 +440,9 @@ mod fixture {
             }
         }
         pub fn resize(&self) {
+            self.resize_for_width(820);
+        }
+        pub fn resize_for_width(&self, width: i32) {
             let _dpi = Dpi::physical();
             unsafe {
                 let mut monitor = MONITORINFO {
@@ -375,9 +460,9 @@ mod fixture {
                 SetWindowPos(
                     HWND(self.0 as _),
                     None,
-                    work.right - 820 - 40,
+                    work.right - width - 40,
                     work.top + 80,
-                    820,
+                    width,
                     920,
                     SWP_NOACTIVATE | SWP_NOZORDER,
                 )
@@ -388,7 +473,36 @@ mod fixture {
             let _dpi = Dpi::physical();
             let hwnd = HWND(self.0 as _);
             unsafe {
-                let _ = SetForegroundWindow(hwnd);
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+                .unwrap();
+                if !SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() != hwnd {
+                    // Use the same native action as a local user, without
+                    // merging the viewer's queue with a Tokio worker queue.
+                    let mut rect = RECT::default();
+                    GetWindowRect(hwnd, &mut rect).unwrap();
+                    Self::inject_at(
+                        hwnd,
+                        POINT {
+                            // Distinct activation points prevent a title-bar
+                            // double click from maximizing the owned viewer.
+                            x: rect.left
+                                + if TITLE_SIDE.fetch_xor(true, Ordering::Relaxed) {
+                                    100
+                                } else {
+                                    220
+                                },
+                            y: rect.top + 16,
+                        },
+                    );
+                }
             }
             let deadline = std::time::Instant::now() + Duration::from_millis(500);
             while unsafe { GetForegroundWindow() } != hwnd && std::time::Instant::now() < deadline {
@@ -417,20 +531,22 @@ mod fixture {
                     as i32,
             };
             assert!(unsafe { ClientToScreen(hwnd, &mut position) }.as_bool());
-            let mut outer = RECT::default();
-            unsafe {
-                GetWindowRect(hwnd, &mut outer).unwrap();
-            }
+            Self::inject_at(hwnd, position)
+        }
+        fn inject_at(hwnd: HWND, position: POINT) -> std::time::Instant {
             let hit = unsafe { GetAncestor(WindowFromPoint(position), GA_ROOT) };
-            let mut class = [0; 128];
-            let length = unsafe { GetClassNameW(hit, &mut class) } as usize;
-            println!(
-                "input preparation: viewer={outer:?}, client={rect:?}, screen_point={position:?}, hit_class={}",
-                String::from_utf16_lossy(&class[..length])
-            );
+            if hit != hwnd {
+                let mut class = [0; 128];
+                let count = unsafe { GetClassNameW(hit, &mut class) } as usize;
+                let mut rect = RECT::default();
+                let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+                eprintln!(
+                    "owned injection precondition: point={position:?}, viewer={hwnd:?} {rect:?}, hit={hit:?} class={}",
+                    String::from_utf16_lossy(&class[..count])
+                );
+            }
             assert_eq!(
-                unsafe { GetAncestor(WindowFromPoint(position), GA_ROOT) },
-                hwnd,
+                hit, hwnd,
                 "refusing mouse injection outside the owned viewer"
             );
             let axis = |p: i32, origin: i32, size: i32| {
@@ -452,20 +568,20 @@ mod fixture {
                     mi: MOUSEINPUT {
                         dx,
                         dy,
-                        dwFlags: flags,
+                        dwFlags: flags
+                            | MOUSEEVENTF_MOVE
+                            | MOUSEEVENTF_ABSOLUTE
+                            | MOUSEEVENTF_VIRTUALDESK,
+                        dwExtraInfo: LOCAL_STIMULUS,
                         ..Default::default()
                     },
                 },
             };
-            let events = [
-                mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
-                mouse(MOUSEEVENTF_LEFTDOWN),
-                mouse(MOUSEEVENTF_LEFTUP),
-            ];
+            let events = [mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)];
             let injected = std::time::Instant::now();
             assert_eq!(
                 unsafe { SendInput(&events, std::mem::size_of::<INPUT>() as i32) },
-                3
+                2
             );
             injected
         }
@@ -496,12 +612,68 @@ async fn next_status(
     status
 }
 
+fn observe_input_feedback(
+    observer: &visual_probe::MarkerObserver,
+    source: &fixture::InputObservation,
+    raw: isize,
+    size: (u32, u32),
+) -> Vec<(u64, i64, Option<i64>)> {
+    // The main task owns and closes this viewer. Click validates ownership
+    // and hit testing before it injects any input.
+    let viewer = std::mem::ManuallyDrop::new(fixture::Viewer(raw));
+    std::thread::sleep(Duration::from_millis(150));
+    let mut report = Vec::new();
+    for sample in 0..32 {
+        let sequence = source
+            .source
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .last()
+            .unwrap()
+            .0
+            + 1;
+        let clicked = viewer.click(size, (0.25, 0.25));
+        let injected = visual_probe::ticks() - (clicked.elapsed().as_nanos() / 100) as i64;
+        let (samples, _) = observer.observe(Duration::from_millis(250));
+        let seen = samples
+            .into_iter()
+            .find_map(|(id, _, seen)| (id == Some(sequence)).then_some(seen));
+        let received = source
+            .last_click_at
+            .load(std::sync::atomic::Ordering::Acquire) as i64;
+        let painted = source
+            .source
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|(id, _)| *id == sequence)
+            .map(|(_, at)| *at);
+        println!(
+            "visual input {sample}: injected={injected}, source_received={received}, source_painted={painted:?}, seen={seen:?}"
+        );
+        report.push((sequence, injected, seen));
+        if seen.is_none() {
+            break;
+        }
+    }
+    report
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires an unlocked interactive Windows desktop and hardware H.264 codecs"]
 async fn wgc_hardware_video_files_resize_pause_and_resume() {
     tokio::time::timeout(
         Duration::from_secs(50),
-        run_case(Default::default(), foldvia_protocol::Route::Lan, false),
+        run_case(
+            Default::default(),
+            foldvia_protocol::Route::Lan,
+            false,
+            false,
+        ),
     )
     .await
     .expect("real desktop acceptance timed out");
@@ -520,6 +692,7 @@ async fn wgc_custom_resolution_fps_and_bitrate_are_negotiated_end_to_end() {
             },
             foldvia_protocol::Route::Lan,
             false,
+            false,
         ),
     )
     .await
@@ -530,10 +703,30 @@ async fn wgc_custom_resolution_fps_and_bitrate_are_negotiated_end_to_end() {
 async fn wgc_hardware_video_through_current_server_relay() {
     tokio::time::timeout(
         Duration::from_secs(55),
-        run_case(Default::default(), foldvia_protocol::Route::Relay, false),
+        run_case(
+            Default::default(),
+            foldvia_protocol::Route::Relay,
+            false,
+            false,
+        ),
     )
     .await
     .expect("relay hardware acceptance timed out");
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "bounded mixed-load tail regression: three fresh LAN and three fresh relay sessions, original 15 s transfer deadline"]
+async fn repeated_mixed_load_keeps_file_and_text_deadline() {
+    for route in [foldvia_protocol::Route::Lan, foldvia_protocol::Route::Relay] {
+        for round in 0..3 {
+            println!("mixed-load tail regression route={route:?} round={round}");
+            tokio::time::timeout(
+                Duration::from_secs(55),
+                run_case(Default::default(), route, false, false),
+            )
+            .await
+            .expect("mixed-load desktop acceptance timed out");
+        }
+    }
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires unlocked desktop, hardware H.264 and separately launched owned audio_tone fixture"]
@@ -545,17 +738,53 @@ async fn wgc_video_audio_files_and_visibility_share_authorized_relay() {
     assert_ne!(tone, std::process::id());
     tokio::time::timeout(
         Duration::from_secs(55),
-        run_case(Default::default(), foldvia_protocol::Route::Relay, true),
+        run_case(
+            Default::default(),
+            foldvia_protocol::Route::Relay,
+            true,
+            false,
+        ),
     )
     .await
     .expect("audio/video hardware acceptance timed out");
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an unlocked Windows desktop and WGC observer + H.264"]
+async fn wgc_visual_cadence_and_static_resume() {
+    tokio::time::timeout(
+        Duration::from_secs(55),
+        run_case(
+            Default::default(),
+            foldvia_protocol::Route::Relay,
+            false,
+            true,
+        ),
+    )
+    .await
+    .expect("visual marker benchmark timed out");
 }
 async fn run_case(
     request: foldvia_protocol::video::VideoRequest,
     route: foldvia_protocol::Route,
     audio: bool,
+    visual: bool,
 ) {
-    let fixture = fixture::SourceWindow::open();
+    if let Ok(filter) = std::env::var("RUST_LOG") {
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    }
+    let require_1080 = visual && std::env::var_os("FOLDVIA_VISUAL_1080P").is_some();
+    let fixture = if require_1080 {
+        fixture::SourceWindow::open_sized(1940, 1090)
+    } else {
+        fixture::SourceWindow::open()
+    };
+    if visual {
+        *fixture.input.source.lock().unwrap() = Some(Vec::new());
+        fixture
+            .input
+            .changing
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
     let mut state = AppState::new(
         Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
     );
@@ -774,6 +1003,131 @@ async fn run_case(
         first = next_status(&mut viewer_reports, &mut video_jobs, &mut viewer_trace).await;
     }
     let startup_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if visual {
+        use std::sync::atomic::Ordering;
+        if require_1080 {
+            assert_eq!(
+                (first.width, first.height, first.fps),
+                (1920, 1080, 60),
+                "1080p qualification needs actual encoded geometry"
+            );
+        }
+        let size = (first.width, first.height);
+        let viewport = fixture::Viewer::find();
+        // The 1080p source occupies more of the same display. Fit the viewer
+        // alongside it so foregrounding the viewer cannot occlude source input.
+        viewport.resize_for_width(if require_1080 { 480 } else { 820 });
+        fixture.expose();
+        let source = fixture.input.clone();
+        let animated = fixture.animated.clone();
+        let raw = viewport.0;
+        let mut probe = tokio::task::spawn_blocking(move || {
+            let observer = visual_probe::MarkerObserver::open(raw).unwrap();
+            let (dynamic, empty) = observer.observe(Duration::from_secs(15));
+            source.changing.store(false, Ordering::Release);
+            animated.store(false, Ordering::Release);
+            let quiet_since = visual_probe::ticks();
+            let (stationary, _) = observer.observe(Duration::from_secs(6));
+            // A compliant compositor may stop publishing frames while the
+            // window is unchanged. Request a fresh frame to inspect the final
+            // image after the idle period without requiring redundant Present.
+            let (stationary_snapshot, _) = visual_probe::MarkerObserver::open(raw)
+                .unwrap()
+                .observe(Duration::from_millis(250));
+            source.changing.store(true, Ordering::Release);
+            animated.store(true, Ordering::Release);
+            let (resumed, _) = observer.observe(Duration::from_secs(3));
+            source.changing.store(false, Ordering::Release);
+            animated.store(false, Ordering::Release);
+            source.click_stimulus.store(true, Ordering::Release);
+            let input = observe_input_feedback(&observer, &source, raw, size);
+            (
+                dynamic,
+                empty,
+                quiet_since,
+                stationary,
+                stationary_snapshot,
+                resumed,
+                input,
+            )
+        });
+        let mut timed_status = Vec::new();
+        let (dynamic, empty, quiet_since, stationary, stationary_snapshot, resumed, input_feedback) = loop {
+            tokio::select! {
+                result = &mut probe => break result.unwrap(),
+                status = viewer_reports.recv() => {
+                    timed_status.push((visual_probe::ticks(), status.expect("viewer stopped during visual sampling")));
+                }
+                result = video_jobs.join_next() => panic!("video stopped during visual sampling: {result:?}"),
+            }
+        };
+        let source = fixture.input.source.lock().unwrap().take().unwrap();
+        assert!(
+            source.last().unwrap().0 < 4096,
+            "synthetic sequence wrapped"
+        );
+        let stable: std::collections::HashSet<_> = stationary
+            .iter()
+            .skip_while(|(_, _, seen)| *seen - quiet_since < 20_000_000)
+            .chain(&stationary_snapshot)
+            .filter_map(|(id, _, _)| *id)
+            .collect();
+        let marks = visual_probe::stats(&source, &dynamic);
+        let expected_stationary_id = source
+            .iter()
+            .rev()
+            .find(|(_, at)| *at <= quiet_since + 20_000_000)
+            .unwrap()
+            .0;
+        let report = serde_json::json!({
+            "scope": "owned WGC window and independent 33x1 software readback; no persisted pixels",
+            "size": [first.width, first.height], "requested_fps": first.fps,
+            "initial_route": route, "final_route": viewer_peer.route(), "unit": "100ns",
+            "source_id_paint_qpc": source, "observer_id_wgc_seen": dynamic,
+            "empty_polls": empty, "stationary_observations": stationary, "resumed_observations": resumed,
+            "stationary_expected_id": expected_stationary_id, "stationary_snapshot": stationary_snapshot,
+            "input_feedback_sequence_injected_seen": input_feedback,
+            "observer_statistics": marks, "viewer_status": timed_status,
+            "host_status": std::iter::from_fn(||host_reports.try_recv().ok()).collect::<Vec<_>>(),
+        });
+        let report_path = root.join("visual-cadence.json");
+        std::fs::write(&report_path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
+        assert!(marks["distinct_matched_pictures"].as_u64().unwrap() > 0);
+        assert!(
+            stationary_snapshot
+                .iter()
+                .any(|(id, _, _)| *id == Some(expected_stationary_id)),
+            "fresh idle snapshot did not show the expected source marker; report={}",
+            report_path.display()
+        );
+        assert_eq!(
+            stable,
+            std::collections::HashSet::from([expected_stationary_id]),
+            "the stationary viewer must show the last stable source marker; report={}",
+            report_path.display()
+        );
+        assert!(
+            resumed
+                .iter()
+                .any(|(id, _, _)| id.is_some_and(|id| id > expected_stationary_id)),
+            "the viewer did not show an updated picture after motion resumed; report={}",
+            report_path.display()
+        );
+        assert!(
+            input_feedback.len() == 32
+                && input_feedback
+                    .iter()
+                    .all(|(_, injected, seen)| seen.is_some_and(|seen| seen >= *injected)),
+            "at least one owned click did not produce a matching picture; report={}",
+            report_path.display()
+        );
+        println!("visual cadence {}: {marks}", report_path.display());
+        viewport.close();
+        while let Some(result) = video_jobs.join_next().await {
+            assert!(result.unwrap().is_ok());
+        }
+        return;
+    }
     if audio {
         let video_generation = first.generation;
         media_commands
@@ -847,8 +1201,11 @@ async fn run_case(
         {
             assert!(
                 started.elapsed() < Duration::from_secs(2),
-                "real viewer→QUIC/Noise→source input timed out; video task: {:?}",
-                video_jobs.try_join_next()
+                "real viewer→QUIC/Noise→source input timed out; video task: {:?}, input={}, source_visible={:?}, last_viewer={:?}",
+                video_jobs.try_join_next(),
+                viewport.input_state(),
+                fixture.visible_at_samples(),
+                viewer_trace.last()
             );
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -873,15 +1230,25 @@ async fn run_case(
     let payload = vec![0x6au8; 2 * 1024 * 1024 + 73];
     tokio::fs::write(&source, &payload).await.unwrap();
     let transfer_start = Instant::now();
+    let file_stage = std::sync::atomic::AtomicU8::new(0);
+    let text_stage = std::sync::atomic::AtomicU8::new(0);
+    let download_progress = foldvia_core::files::Transfer::default();
+    let mut host_trace = Vec::new();
     let transfer_file = async {
         files
             .upload(&source, uploaded.to_str().unwrap().into())
             .await
             .unwrap();
+        file_stage.store(1, std::sync::atomic::Ordering::Relaxed);
         files
-            .download(uploaded.to_str().unwrap().into(), &download)
+            .download_monitored(
+                uploaded.to_str().unwrap().into(),
+                &download,
+                &download_progress,
+            )
             .await
             .unwrap();
+        file_stage.store(2, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
             Sha256::digest(tokio::fs::read(&download).await.unwrap()),
             Sha256::digest(&payload)
@@ -912,14 +1279,18 @@ async fn run_case(
             })
             .await
             .unwrap();
+        text_stage.store(1, std::sync::atomic::Ordering::Relaxed);
         let host = host_texts.recv().await.unwrap();
+        text_stage.store(2, std::sync::atomic::Ordering::Relaxed);
         let viewer = viewer_texts.recv().await.unwrap();
+        text_stage.store(3, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(*host.text, text);
         assert_eq!(*viewer.text, text);
         host.stored.send(()).unwrap();
         viewer.stored.send(()).unwrap();
         host_ack.await.unwrap().unwrap();
         viewer_ack.await.unwrap().unwrap();
+        text_stage.store(4, std::sync::atomic::Ordering::Relaxed);
     };
     let transfer = async {
         tokio::join!(transfer_file, transfer_text);
@@ -933,7 +1304,15 @@ async fn run_case(
             result=video_jobs.join_next()=>panic!("video failed during file transfer: {result:?}"),
             result=clipboard_jobs.join_next()=>panic!("clipboard failed during video/file transfer: {result:?}"),
             status=viewer_reports.recv()=>{viewer_trace.push(status.unwrap());},
-            _=&mut transfer_deadline=>panic!("shared file budget starved"),
+            status=host_reports.recv()=>{host_trace.push(status.unwrap());},
+            _=&mut transfer_deadline=>panic!(
+                "combined load exceeded 15 s: file_stage={} (0 upload / 1 download / 2 complete), download={:?}, text_stage={} (0 enqueue / 1 host receive / 2 viewer receive / 3 ack / 4 complete), current route={:?} generation={}, host={:?}, viewer={:?}, host_quic={:?}, viewer_quic={:?}",
+                file_stage.load(std::sync::atomic::Ordering::Relaxed),
+                download_progress.progress(),
+                text_stage.load(std::sync::atomic::Ordering::Relaxed),
+                viewer_peer.route(), viewer_peer.path_generation(), host_trace.last(), viewer_trace.last(),
+                host_peer.connection.stats(), viewer_peer.connection.stats()
+            ),
         }
     }
     let transfer_ms = transfer_start.elapsed().as_secs_f64() * 1000.0;
@@ -1007,7 +1386,6 @@ async fn run_case(
     while let Some(result) = clipboard_jobs.join_next().await {
         assert_eq!(result.unwrap(), Ok(()));
     }
-    let mut host_trace = Vec::new();
     while let Ok(report) = host_reports.try_recv() {
         host_trace.push(report);
     }

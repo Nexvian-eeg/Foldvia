@@ -7,14 +7,14 @@
 #define AppUrl "https://github.com/Nexvian-eeg/Foldvia"
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #error AppVersion must be supplied from the Cargo workspace version
 #endif
-; Packaging overrides (CI uses the default release output).
+; Local package output stays inside the development workspace.
 #ifndef SourceExe
   #define SourceExe "..\target\release\foldvia-client.exe"
 #endif
 #ifndef OutputDir
-  #define OutputDir "..\..\dist"
+  #define OutputDir "..\target\installer"
 #endif
 ; `lowest` is only used by local silent-install tests; releases stay `admin`.
 #ifndef InstallPrivileges

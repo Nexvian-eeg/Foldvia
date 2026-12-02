@@ -490,6 +490,15 @@ fn verify_signature(
         .ok_or(UpdateError::Signature)
 }
 
+/// Verifies a release artifact using the same trust roots as the updater.
+pub fn verify_release_digest(
+    version: &str,
+    digest: &[u8; 32],
+    detached: &[u8],
+) -> Result<(), UpdateError> {
+    verify_signature(&public_keys(), version, digest, parse_signature(detached))
+}
+
 /// Re-hashes an installer immediately before it is executed. The digest was
 /// covered by the release signature during download.
 pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), UpdateError> {

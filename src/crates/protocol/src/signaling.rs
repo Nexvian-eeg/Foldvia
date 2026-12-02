@@ -307,9 +307,21 @@ pub struct DeviceOperation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum JoinTarget {
-    Code { number: String, pin: String },
-    Invitation { device: DeviceId, secret: Secret },
-    Managed { device: DeviceId },
+    Code {
+        number: String,
+        pin: String,
+    },
+    Invitation {
+        device: DeviceId,
+        secret: Secret,
+    },
+    Managed {
+        device: DeviceId,
+    },
+    /// Same ownership check as Managed, with prompt required on the host.
+    ManagedConfirmed {
+        device: DeviceId,
+    },
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

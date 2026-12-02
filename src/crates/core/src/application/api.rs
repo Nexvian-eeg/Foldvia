@@ -19,18 +19,24 @@ pub enum Command {
     },
     Remove(DeviceId),
     Connect(JoinTarget),
+    ConnectFileCode {
+        number: String,
+        pin: String,
+        connection: ConnectionId,
+    },
     View(JoinTarget),
     Decide {
         session: SessionId,
         allow: bool,
     },
+    DecidePermissions {
+        session: SessionId,
+        permissions: Permissions,
+    },
     /// A viewer asks the host for system audio during an authorized session.
     RequestAudio(SessionId),
-    /// The host answers an in-session audio request; the grant is per session.
-    DecideAudio {
-        session: SessionId,
-        allow: bool,
-    },
+    /// Cancel only the pending replacement authorization, keeping the live desktop.
+    CancelAudioRequest(SessionId),
     /// The host withdraws audio from a live session.
     RevokeAudio(SessionId),
     /// The viewer mutes or restores local playback without changing permission.
@@ -98,11 +104,6 @@ pub struct PendingRequest {
 }
 /// Host-side audio consent raised during an already authorized session.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AudioRequestView {
-    pub session: SessionId,
-    pub title: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionView {
     pub audio: bool,
     pub audio_muted: bool,
@@ -126,8 +127,13 @@ pub struct SessionView {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConnectionId(pub [u8; 16]);
 impl ConnectionId {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self(rand::random())
+    }
+}
+impl Default for ConnectionId {
+    fn default() -> Self {
+        Self::new()
     }
 }
 #[derive(Clone)]
@@ -151,7 +157,6 @@ pub struct Snapshot {
     pub pin: String,
     pub devices: Vec<ManagedDevice>,
     pub pending: Vec<PendingRequest>,
-    pub audio_request: Option<AudioRequestView>,
     pub sessions: Vec<SessionView>,
     pub file_browsers: HashMap<SessionId, FileBrowser>,
 }

@@ -37,9 +37,6 @@ pub(super) struct Audio {
     enabled: bool,
     host: bool,
     muted: bool,
-    /// Viewer-side: an AudioRequest is in flight; only this state may accept an
-    /// in-session AudioGrant. Never inferred from settings.
-    request_pending: bool,
     hub: AudioHub,
     generation: u32,
     phase: Phase,
@@ -59,7 +56,6 @@ impl Audio {
             enabled,
             host,
             muted: false,
-            request_pending: false,
             hub,
             generation: 0,
             phase: Phase::Idle,
@@ -83,45 +79,22 @@ impl Audio {
     pub fn enabled(&self) -> bool {
         self.enabled
     }
-    /// Viewer asks the host for system audio. A duplicate request is a no-op.
-    pub fn request(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
-        if self.host || self.enabled {
-            return Ok(());
-        }
-        if self.request_pending {
-            return Ok(());
-        }
-        self.request_pending = true;
-        Self::send(control, VideoControl::AudioRequest)
-    }
-    /// Host authorizes a viewer request for this session only.
-    pub fn authorize(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
-        if !self.host {
-            return Err("只有受控端可以授权声音。".into());
-        }
-        if !self.enabled {
-            self.enabled = true;
-            // The explicit grant must reach the viewer before AudioStart so the
-            // viewer's own permission state is updated by its core, not by data.
-            Self::send(control, VideoControl::AudioGrant)?;
-        }
-        self.start(control)
-    }
-    /// Host refuses a viewer request without changing the global setting.
-    pub fn deny(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
-        if !self.host {
-            return Err("只有受控端可以拒绝声音请求。".into());
-        }
-        Self::send(control, VideoControl::AudioDenied)
-    }
     /// Host withdraws audio from this session; a new request needs consent again.
     pub fn revoke(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
         if !self.host {
             return Err("只有受控端可以撤销声音授权。".into());
         }
-        self.stop(control)?;
+        if !self.enabled {
+            return Ok(());
+        }
         self.enabled = false;
-        Ok(())
+        self.suspend();
+        Self::send(
+            control,
+            VideoControl::AudioStop {
+                generation: self.generation,
+            },
+        )
     }
     pub fn set_muted(&mut self, muted: bool) {
         if !self.host {
@@ -170,17 +143,8 @@ impl Audio {
         self.phase = Phase::Negotiating(Instant::now());
         Ok(())
     }
-    pub fn stop(&mut self, control: &mpsc::Sender<VideoControl>) -> Result<(), VideoError> {
-        if self.host && !matches!(self.phase, Phase::Idle) {
-            Self::send(
-                control,
-                VideoControl::AudioStop {
-                    generation: self.generation,
-                },
-            )?;
-            self.clear();
-        }
-        Ok(())
+    pub fn suspend(&mut self) {
+        self.clear();
     }
     fn clear(&mut self) {
         self.source = None;
@@ -224,7 +188,7 @@ impl Audio {
             return Err("会话未获声音授权。".into());
         }
         if self.host {
-            self.stop(control)?;
+            self.suspend();
             self.start(control)
         } else {
             Self::send(
@@ -235,36 +199,23 @@ impl Audio {
             )
         }
     }
-    pub fn control(&mut self, message: VideoControl) -> Result<(), VideoError> {
-        match &message {
-            VideoControl::AudioGrant => {
-                if self.host || !self.request_pending {
-                    return Err("声音授权缺少请求或角色无效。".into());
-                }
-                self.request_pending = false;
-                self.enabled = true;
-                return Ok(());
-            }
-            VideoControl::AudioDenied => {
-                if self.host || !self.request_pending {
-                    return Err("声音拒绝缺少请求或角色无效。".into());
-                }
-                self.request_pending = false;
-                return Ok(());
-            }
-            VideoControl::AudioRequest => {
-                return Err("声音请求只能由受控端处理。".into());
-            }
-            _ => {}
-        }
+    pub fn control(
+        &mut self,
+        message: VideoControl,
+        control: &mpsc::Sender<VideoControl>,
+    ) -> Result<(), VideoError> {
         if !self.enabled {
+            // Ready/Failure can be in flight when the host revokes permission.
+            if matches!(message, VideoControl::AudioReady { generation }
+                | VideoControl::AudioFailure { generation, .. } if generation <= self.generation)
+            {
+                return Ok(());
+            }
             return Err("会话未获系统声音授权。".into());
         }
         if matches!(
             message,
-            VideoControl::AudioStart { generation: 0 }
-                | VideoControl::AudioReady { generation: 0 }
-                | VideoControl::AudioStop { generation: 0 }
+            VideoControl::AudioStart { generation: 0 } | VideoControl::AudioReady { generation: 0 }
         ) {
             return Err("音频代次无效。".into());
         }
@@ -283,21 +234,32 @@ impl Audio {
                 }
             }
             VideoControl::AudioStart { generation }
-                if !self.host
-                    && generation > self.generation
-                    && matches!(self.phase, Phase::Idle) =>
+                if !self.host && generation > self.generation =>
             {
+                // A higher generation replaces the old playback under the
+                // same authorization. AudioStop is reserved for revocation.
+                self.suspend();
                 self.generation = generation;
-                self.output = Some(Playback::start()?);
-                self.phase = Phase::Opening(Instant::now());
+                match Playback::start() {
+                    Ok(output) => {
+                        self.output = Some(output);
+                        self.phase = Phase::Opening(Instant::now());
+                    }
+                    Err(error) => self.fail(error, control)?,
+                }
             }
             VideoControl::AudioReady { generation }
                 if self.host
                     && generation == self.generation
                     && matches!(self.phase, Phase::Negotiating(_)) =>
             {
-                self.source = Some(self.hub.subscribe()?);
-                self.phase = Phase::Active;
+                match self.hub.subscribe() {
+                    Ok(source) => {
+                        self.source = Some(source);
+                        self.phase = Phase::Active;
+                    }
+                    Err(error) => self.fail(error, control)?,
+                }
             }
             VideoControl::AudioReady { generation }
                 if self.host
@@ -460,7 +422,9 @@ impl Audio {
                         now.saturating_duration_since(at) <= Duration::from_secs(1)
                     }) =>
             {
-                self.delivery.check(now)?
+                if let Err(error) = self.delivery.check(now) {
+                    self.fail(error.to_string(), control)?;
+                }
             }
             _ => {}
         }
@@ -483,35 +447,22 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The session-scoped audio authority is driven through these five calls by
-    /// the video runtime. Pin the state transitions so a rewrite of the runtime
-    /// cannot silently change when audio becomes enabled, muted or revoked.
     #[test]
-    fn in_session_authority_follows_request_grant_deny_and_revoke() {
+    fn unsigned_messages_cannot_enable_audio_and_revocation_disables_playback() {
         let (control, mut messages) = mpsc::channel(8);
-        // A viewer that connected without audio may ask for it once.
         let mut viewer = Audio::new(AudioHub::default(), false, false);
-        assert!(!viewer.enabled());
-        viewer.request(&control).unwrap();
-        assert!(matches!(
-            messages.try_recv(),
-            Ok(VideoControl::AudioRequest)
-        ));
-        viewer.request(&control).unwrap();
-        assert!(
-            messages.try_recv().is_err(),
-            "a duplicate request is not resent"
-        );
-        // Only the in-session grant enables playback; framing never does.
-        viewer.control(VideoControl::AudioGrant).unwrap();
-        assert!(viewer.enabled());
-        viewer.set_muted(true);
-        viewer.set_muted(false);
-        // The host authorizes, then revokes; revoking disables the stream too.
-        let mut host = Audio::new(AudioHub::default(), false, true);
-        host.authorize(&control).unwrap();
+        for message in [
+            VideoControl::AudioGrant,
+            VideoControl::AudioStart { generation: 1 },
+        ] {
+            assert!(viewer.control(message, &control).is_err());
+            assert!(!viewer.enabled());
+        }
+        assert!(messages.try_recv().is_err());
+        // Both ends start with signed authority; the host can withdraw it.
+        let mut host = Audio::new(AudioHub::default(), true, true);
+        host.start(&control).unwrap();
         assert!(host.enabled());
-        assert!(matches!(messages.try_recv(), Ok(VideoControl::AudioGrant)));
         assert!(matches!(
             messages.try_recv(),
             Ok(VideoControl::AudioStart { .. })
@@ -522,14 +473,8 @@ mod tests {
             messages.try_recv(),
             Ok(VideoControl::AudioStop { .. })
         ));
-        // A denial reaches the viewer without enabling anything.
-        let mut denied = Audio::new(AudioHub::default(), false, false);
-        denied.request(&control).unwrap();
-        let _ = messages.try_recv();
-        denied.control(VideoControl::AudioDenied).unwrap();
-        assert!(!denied.enabled());
         assert!(
-            denied
+            viewer
                 .receive(Bytes::from_static(&[0u8; 16]), Instant::now())
                 .is_ok(),
             "unauthorized audio is ignored, never fatal"
@@ -547,7 +492,7 @@ mod tests {
             Ok(VideoControl::AudioFailure { generation: 1, .. })
         ));
         assert!(!host.active());
-        host.control(VideoControl::AudioReady { generation: 1 })
+        host.control(VideoControl::AudioReady { generation: 1 }, &control)
             .unwrap();
         assert!(
             host.source.is_none(),
@@ -556,10 +501,6 @@ mod tests {
         assert_eq!(host.wire_rate(100), 0);
         assert!(host.status().unwrap().contains("device is gone"));
         host.retry(&control).unwrap();
-        assert!(matches!(
-            messages.try_recv(),
-            Ok(VideoControl::AudioStop { generation: 1 })
-        ));
         assert!(matches!(
             messages.try_recv(),
             Ok(VideoControl::AudioStart { generation: 2 })
@@ -572,10 +513,13 @@ mod tests {
         viewer.generation = 1;
         viewer.phase = Phase::Active;
         viewer
-            .control(VideoControl::AudioFailure {
-                generation: 1,
-                detail: "device is gone".into(),
-            })
+            .control(
+                VideoControl::AudioFailure {
+                    generation: 1,
+                    detail: "device is gone".into(),
+                },
+                &control,
+            )
             .unwrap();
         viewer.retry(&control).unwrap();
         assert!(matches!(
@@ -588,7 +532,7 @@ mod tests {
     }
     #[test]
     fn silent_audio_expires_without_restarting_a_healthy_desktop() {
-        let (control, _messages) = mpsc::channel(8);
+        let (control, mut messages) = mpsc::channel(8);
         let mut audio = Audio::new(AudioHub::default(), true, true);
         audio.phase = Phase::Active;
         audio.generation = 1;
@@ -608,10 +552,16 @@ mod tests {
         for i in 1..=6 {
             audio.sent(2 + i, start + Duration::from_secs(7 + i));
         }
+        assert!(
+            audio
+                .report(start + Duration::from_secs(13), &control)
+                .is_ok()
+        );
         assert!(matches!(
-            audio.report(start + Duration::from_secs(13), &control),
-            Err(VideoError::Unavailable(_))
+            messages.try_recv(),
+            Ok(VideoControl::AudioFailure { generation: 1, .. })
         ));
+        assert!(!audio.active() && audio.enabled());
         audio.clear();
         audio.acknowledge(1, 8).unwrap();
         let mut viewer = Audio::new(AudioHub::default(), true, false);
@@ -627,7 +577,7 @@ mod tests {
         let mut denied = Audio::new(AudioHub::default(), false, true);
         assert!(
             denied
-                .control(VideoControl::AudioReady { generation: 1 })
+                .control(VideoControl::AudioReady { generation: 1 }, &control)
                 .is_err()
         );
         denied.start(&control).unwrap();
@@ -638,16 +588,13 @@ mod tests {
             messages.try_recv(),
             Ok(VideoControl::AudioStart { generation: 1 })
         ));
-        host.stop(&control).unwrap();
-        assert!(matches!(
-            messages.try_recv(),
-            Ok(VideoControl::AudioStop { generation: 1 })
-        ));
-        host.control(VideoControl::AudioReady { generation: 1 })
+        host.suspend();
+        assert!(messages.try_recv().is_err());
+        host.control(VideoControl::AudioReady { generation: 1 }, &control)
             .unwrap();
         assert!(host.source.is_none());
         assert!(
-            host.control(VideoControl::AudioReady { generation: 2 })
+            host.control(VideoControl::AudioReady { generation: 2 }, &control)
                 .is_err()
         );
         host.start(&control).unwrap();
@@ -655,7 +602,7 @@ mod tests {
             messages.try_recv(),
             Ok(VideoControl::AudioStart { generation: 2 })
         ));
-        host.control(VideoControl::AudioReady { generation: 1 })
+        host.control(VideoControl::AudioReady { generation: 1 }, &control)
             .unwrap();
         assert!(host.source.is_none());
         let mut viewer = Audio::new(AudioHub::default(), true, false);

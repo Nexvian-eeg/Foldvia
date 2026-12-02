@@ -5,6 +5,7 @@ use foldvia_core::{
     files::TransferPhase,
 };
 use foldvia_protocol::{
+    Permissions,
     files::{FileCommand, FileReply},
     signaling::JoinTarget,
 };
@@ -47,6 +48,100 @@ fn transferred(
 }
 async fn send(c: &Controller, command: Command) {
     c.submit(command).await.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelled_offer_is_reconciled_without_treating_poll_page_absence_as_cancellation() {
+    use foldvia_core::{identity::DeviceProfile, peer::PeerNode, service::ServiceClient};
+    use foldvia_protocol::signaling::*;
+    let state = AppState::new(
+        Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint =
+        ServerEndpoint::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router(state)).await.unwrap();
+    });
+    let root = std::env::temp_dir().join(format!(
+        "foldvia-consent-{}",
+        hex::encode(rand::random::<[u8; 8]>())
+    ));
+    let (host, mut state) = application::start(
+        root.join("host"),
+        Settings {
+            selected: endpoint.clone(),
+            ..Default::default()
+        },
+        "Host".into(),
+    );
+    let ready = view(&mut state, |s| s.online && !s.busy).await;
+    let api = ServiceClient::connect(endpoint.clone(), None)
+        .await
+        .unwrap();
+    let client = PeerNode::start(
+        api.clone(),
+        DeviceProfile::server(&root.join("client"), &endpoint, &api).unwrap(),
+        "Client".into(),
+        "127.0.0.1:0".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    let account = api
+        .login(
+            &AccountLogin {
+                name: "consent-reconciliation".into(),
+                password: "isolated-consent-reconciliation-password".into(),
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    client
+        .profile()
+        .bind(&api, &client.lease, &client.descriptor, &account)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let offer = api
+            .join(
+                &JoinRequest {
+                    controller: client.lease.clone(),
+                    account_token: account.token.clone(),
+                    target: JoinTarget::Code {
+                        number: ready.number.clone(),
+                        pin: ready.pin.clone(),
+                    },
+                    permissions: Permissions {
+                        files: true,
+                        ..Default::default()
+                    },
+                },
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            )
+            .await
+            .unwrap();
+        let id = offer.authorization.grant.session;
+        view(&mut state, |s| s.pending.iter().any(|p| p.session == id)).await;
+        api.post_empty(
+            "session/finish",
+            &SessionCredential {
+                session: id,
+                role: SessionRole::Controller,
+                secret: offer.relay_secret,
+            },
+        )
+        .await
+        .unwrap();
+        view(&mut state, |s| s.pending.is_empty()).await;
+        assert!(state.borrow().online);
+    }
+    host.shutdown().await.unwrap();
+    drop(client);
+    server.abort();
+    std::fs::remove_dir_all(root).unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
@@ -120,12 +215,14 @@ async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
         "Second host".into(),
     );
     let ready = view(&mut sv, |s| s.online && !s.busy).await;
+    let requested_connection = foldvia_core::application::ConnectionId::new();
     send(
         &controller,
-        Command::Connect(JoinTarget::Code {
+        Command::ConnectFileCode {
             number: ready.number,
             pin: ready.pin,
-        }),
+            connection: requested_connection,
+        },
     )
     .await;
     let pending = view(&mut sv, |s| !s.pending.is_empty()).await;
@@ -138,12 +235,14 @@ async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
     )
     .await;
     let connected = view(&mut cv, |s| s.sessions.len() == 2 && !s.busy).await;
-    let other = connected
+    let second_view = connected
         .sessions
         .iter()
-        .find(|s| s.session != id)
-        .unwrap()
-        .session;
+        .find(|s| s.connection == requested_connection)
+        .unwrap();
+    assert_eq!(second_view.device_id, ready.local_device.unwrap());
+    assert_ne!(second_view.session, id);
+    let other = second_view.session;
     view(&mut cv, |s| {
         s.file_browsers.len() == 2 && s.file_browsers.values().all(|b| b.reply.is_some())
     })
@@ -476,11 +575,29 @@ async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
         }),
     )
     .await;
+    let awaiting_files = view(&mut hv, |s| !s.pending.is_empty()).await;
+    let request = &awaiting_files.pending[0];
+    assert!(request.permissions.files && !request.permissions.control);
+    assert!(
+        cv.borrow().sessions.is_empty(),
+        "file-only requests need host consent"
+    );
+    send(
+        &host,
+        Command::DecidePermissions {
+            session: request.session,
+            permissions: Permissions {
+                files: true,
+                ..Permissions::default()
+            },
+        },
+    )
+    .await;
     view(&mut cv, |s| !s.sessions.is_empty()).await;
     let h = view(&mut hv, |s| !s.sessions.is_empty()).await;
     assert!(
         h.pending.is_empty(),
-        "verified device-list connection should be auto-confirmed"
+        "approved file connection should leave the pending queue"
     );
     let ready = view(&mut cv, |s| {
         s.file_browsers
@@ -530,6 +647,15 @@ async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
         Command::Connect(JoinTarget::Managed {
             device: c.local_device.unwrap(),
         }),
+    )
+    .await;
+    let inbound = view(&mut cv, |s| !s.pending.is_empty()).await;
+    send(
+        &controller,
+        Command::Decide {
+            session: inbound.pending[0].session,
+            allow: true,
+        },
     )
     .await;
     view(&mut hv, |s| s.sessions.iter().any(|s| !s.incoming)).await;

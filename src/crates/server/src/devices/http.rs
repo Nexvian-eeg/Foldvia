@@ -112,12 +112,7 @@ async fn unregister(
 ) -> Result<StatusCode, ApiError> {
     let mut d = s.directory.lock().map_err(|_| ApiError::Internal)?;
     d.peer(&r, unix_time())?;
-    d.sessions.retain(|_, session| {
-        session.host_offer.host.identity != r.device
-            && session.host_offer.controller.identity != r.device
-    });
-    d.peers.remove(&r.device);
-    d.cleanup(unix_time());
+    d.forget(r.device);
     Ok(StatusCode::NO_CONTENT)
 }
 async fn rotate(
@@ -141,11 +136,8 @@ async fn rotate(
         invitation,
         expires: p.pin_expires,
     };
-    d.sessions.retain(|_, s| {
-        s.host_offer.host.identity != r.device
-            || s.consumed
-            || s.host_offer.authorization.grant.same_account_bound
-    });
+    d.sessions
+        .retain(|_, s| s.host_offer.host.identity != r.device || s.consumed || s.managed);
     Ok(Json(result))
 }
 async fn join(
@@ -223,8 +215,7 @@ async fn configure(
     p.account_control = r.account_control;
     d.sessions.retain(|_, session| {
         session.host_offer.host.identity != r.lease.device
-            || r.allow_incoming
-                && (r.account_control || !session.host_offer.authorization.grant.same_account_bound)
+            || r.allow_incoming && (r.account_control || !session.managed)
     });
     Ok(StatusCode::NO_CONTENT)
 }

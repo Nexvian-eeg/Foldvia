@@ -13,8 +13,6 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Notify;
 
 const LEASE_SECONDS: u64 = 45;
-/// Host queue slice per poll; keeps the response well under `MAX_CONTROL_BYTES`.
-const POLL_OFFERS: usize = 16;
 struct PendingChallenge {
     request: ChallengeRequest,
     expires: u64,
@@ -35,12 +33,15 @@ struct Presence {
     notify: Arc<Notify>,
     allow_incoming: bool,
     account_control: bool,
+    poll_after: Option<SessionId>,
+    sessions: Vec<SessionId>,
 }
 struct Session {
     host_offer: SessionOffer,
     controller_secret: [u8; 32],
     login: [u8; 32],
     account: i64,
+    managed: bool,
     admission: Admission,
     consumed: bool,
     tunnel: Option<SessionId>,
@@ -50,8 +51,10 @@ struct Session {
 pub(crate) struct Directory {
     challenges: HashMap<[u8; 32], PendingChallenge>,
     peers: HashMap<DeviceId, Presence>,
+    numbers: HashMap<String, DeviceId>,
     sessions: HashMap<SessionId, Session>,
     limits: ServerLimits,
+    last_cleanup: Option<u64>,
 }
 fn pin_digest(salt: &[u8; 32], pin: &str) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -64,8 +67,10 @@ impl Directory {
         Self {
             challenges: HashMap::new(),
             peers: HashMap::new(),
+            numbers: HashMap::new(),
             sessions: HashMap::new(),
             limits,
+            last_cleanup: None,
         }
     }
     pub(crate) fn online(&mut self, now: u64) -> usize {
@@ -82,15 +87,26 @@ impl Directory {
                 && session.host_offer.controller.identity != device
         });
         if let Some(presence) = self.peers.remove(&device) {
+            self.numbers.remove(&presence.number);
             presence.notify.notify_waiters();
         }
         self.challenges
             .retain(|_, challenge| challenge.request.device != device);
     }
     fn cleanup(&mut self, now: u64) {
+        // Every recorded deadline uses whole seconds. With a fixed clock
+        // value none of these records can expire between directory calls.
+        if self.last_cleanup == Some(now) {
+            return;
+        }
+        self.last_cleanup = Some(now);
         self.challenges.retain(|_, c| c.expires > now);
         self.peers.retain(|_, p| p.expires > now);
+        self.numbers.retain(|_, id| self.peers.contains_key(id));
         self.sessions.retain(|_, s| s.until > now);
+        self.invalidate_old_registrations();
+    }
+    fn invalidate_old_registrations(&mut self) {
         for s in self.sessions.values_mut() {
             if matches!(s.admission, Admission::Approved(_) | Admission::Pending)
                 && !(self
@@ -182,13 +198,14 @@ impl Directory {
             return Err(ApiError::Unauthorized);
         }
         if let Some(previous) = self.peers.remove(&request.device.identity) {
+            self.numbers.remove(&previous.number);
             previous.notify.notify_waiters();
+            self.invalidate_old_registrations();
         }
-        self.cleanup(now);
         let number = loop {
             let n = rand::rngs::OsRng.gen_range(100_000_000u32..1_000_000_000);
             let n = n.to_string();
-            if !self.peers.values().any(|p| p.number == n) {
+            if !self.numbers.contains_key(&n) {
                 break n;
             }
         };
@@ -208,6 +225,7 @@ impl Directory {
             invitation: invitation.clone(),
             expires: now + 600,
         };
+        self.numbers.insert(number.clone(), request.device.identity);
         self.peers.insert(
             request.device.identity,
             Presence {
@@ -226,6 +244,8 @@ impl Directory {
                 notify: Arc::new(Notify::new()),
                 allow_incoming: true,
                 account_control: true,
+                poll_after: None,
+                sessions: Vec::new(),
             },
         );
         Ok(registration)
@@ -263,13 +283,14 @@ impl Directory {
             return Err(ApiError::Busy);
         }
         let (id, managed) = match &request.target {
-            JoinTarget::Managed { device } => (*device, true),
+            JoinTarget::Managed { device } | JoinTarget::ManagedConfirmed { device } => {
+                (*device, true)
+            }
             JoinTarget::Invitation { device, .. } => (*device, false),
             JoinTarget::Code { number, .. } => (
-                self.peers
-                    .iter()
-                    .find(|(_, p)| p.number == *number)
-                    .map(|(id, _)| *id)
+                self.numbers
+                    .get(number)
+                    .copied()
                     .ok_or(ApiError::Unauthorized)?,
                 false,
             ),
@@ -282,18 +303,6 @@ impl Directory {
         if managed && !store.binding_owned(id, account)? {
             return Err(ApiError::Unauthorized);
         }
-        if self
-            .sessions
-            .values()
-            .filter(|s| {
-                s.host_offer.host.identity == id
-                    && !matches!(s.admission, Admission::RegistrationExpired)
-            })
-            .count()
-            >= 8
-        {
-            return Err(ApiError::Busy);
-        }
         let host = self.peers.get_mut(&id).ok_or(if managed {
             ApiError::Unavailable
         } else {
@@ -302,8 +311,16 @@ impl Directory {
         if !host.allow_incoming || managed && !host.account_control {
             return Err(ApiError::Unauthorized);
         }
+        host.sessions.retain(|id| {
+            self.sessions
+                .get(id)
+                .is_some_and(|session| !matches!(session.admission, Admission::RegistrationExpired))
+        });
+        if host.sessions.len() >= 8 {
+            return Err(ApiError::Busy);
+        }
         match &request.target {
-            JoinTarget::Managed { .. } => {}
+            JoinTarget::Managed { .. } | JoinTarget::ManagedConfirmed { .. } => {}
             JoinTarget::Invitation { secret, .. } => {
                 if !bool::from(host.invitation.ct_eq(&secret.digest())) {
                     return Err(ApiError::Unauthorized);
@@ -338,7 +355,7 @@ impl Directory {
             permissions: request.permissions,
             issued_at: now,
             expires_at: now + foldvia_protocol::AUTHORIZATION_SECONDS,
-            same_account_bound: managed,
+            same_account_bound: matches!(&request.target, JoinTarget::Managed { .. }),
         };
         let requester = store.account_name(account)?;
         let host_secret = Secret::random();
@@ -356,6 +373,7 @@ impl Directory {
             relay_secret: host_secret,
             ..offer.clone()
         };
+        host.sessions.push(offer.authorization.grant.session);
         self.sessions.insert(
             offer.authorization.grant.session,
             Session {
@@ -363,6 +381,7 @@ impl Directory {
                 controller_secret: controller_secret.digest(),
                 login: token_digest(&request.account_token)?,
                 account,
+                managed,
                 admission: Admission::Pending,
                 consumed: false,
                 tunnel: None,
@@ -375,43 +394,53 @@ impl Directory {
     }
     fn poll(&mut self, lease: &DeviceLease, now: u64) -> Result<HostQueue, ApiError> {
         self.cleanup(now);
-        self.peer(lease, now)?;
-        Ok(HostQueue {
-            paths: self
-                .sessions
-                .values()
-                .filter(|s| {
-                    s.host_offer.host.identity == lease.device
-                        && !s.consumed
-                        && matches!(s.admission, Admission::Approved(_))
-                })
-                .filter_map(|s| {
-                    Some(foldvia_protocol::network::PathRequest {
+        let host = self.peer(lease, now)?;
+        let after = host.poll_after;
+        let pending = host.sessions.clone();
+        let mut candidates: Vec<_> = pending
+            .iter()
+            .filter_map(|id| {
+                self.sessions
+                    .get(id)
+                    .filter(|s| !s.consumed)
+                    .map(|s| (id, s))
+            })
+            .collect();
+        candidates.sort_unstable_by_key(|(id, _)| (after.is_some_and(|a| id.0 <= a.0), id.0));
+        let mut queue = HostQueue {
+            paths: Vec::new(),
+            offers: Vec::new(),
+        };
+        let mut bytes = serde_json::to_vec(&queue).map_err(internal)?.len();
+        let mut delivered = after;
+        for (&id, s) in candidates {
+            let added = match (&s.admission, s.route) {
+                (Admission::Pending, _)
+                    if s.until.saturating_sub(now) >= foldvia_protocol::SESSION_LEASE_SECONDS =>
+                {
+                    push_poll_item(&mut queue.offers, s.host_offer.clone(), &mut bytes)?
+                }
+                (Admission::Approved(_), Some(route)) => push_poll_item(
+                    &mut queue.paths,
+                    foldvia_protocol::network::PathRequest {
                         offer: s.host_offer.clone(),
-                        route: s.route?,
-                        plan: self
-                            .paths(s.host_offer.authorization.grant.session, now)
-                            .ok()?,
-                    })
-                })
-                .take(8)
-                .collect(),
-            offers: self
-                .sessions
-                .values()
-                .filter(|s| {
-                    s.host_offer.host.identity == lease.device
-                        && matches!(s.admission, Admission::Pending)
-                        && s.until.saturating_sub(now) >= foldvia_protocol::SESSION_LEASE_SECONDS
-                })
-                // One poll must stay inside MAX_CONTROL_BYTES: every offer carries
-                // a signed grant, so a handful of KB each. The host keeps locally
-                // queued requests across polls, so this bound only delays the rest
-                // instead of losing them.
-                .take(POLL_OFFERS)
-                .map(|s| s.host_offer.clone())
-                .collect(),
-        })
+                        route,
+                        plan: self.paths(id, now)?,
+                    },
+                    &mut bytes,
+                )?,
+                _ => continue,
+            };
+            if !added {
+                if queue.offers.is_empty() && queue.paths.is_empty() {
+                    return Err(ApiError::Busy);
+                }
+                break;
+            }
+            delivered = Some(id);
+        }
+        self.peer(lease, now)?.poll_after = delivered;
+        Ok(queue)
     }
     fn decide(&mut self, request: HostDecision, now: u64) -> Result<(), ApiError> {
         self.cleanup(now);
@@ -468,8 +497,7 @@ impl Directory {
             return Err(ApiError::Unauthorized);
         }
         if !store.login_active(&s.login, s.account, now)?
-            || s.host_offer.authorization.grant.same_account_bound
-                && !store.binding_owned(s.host_offer.host.identity, s.account)?
+            || s.managed && !store.binding_owned(s.host_offer.host.identity, s.account)?
         {
             self.sessions.remove(&credential.session);
             return Ok(Admission::Expired);
@@ -546,6 +574,22 @@ impl Directory {
         record.until = now + foldvia_protocol::SESSION_LEASE_SECONDS;
         Ok(permissions)
     }
+}
+
+fn push_poll_item<T: serde::Serialize>(
+    items: &mut Vec<T>,
+    item: T,
+    bytes: &mut usize,
+) -> Result<bool, ApiError> {
+    // Axum's Json uses the same compact encoding. The empty envelope already
+    // accounts for the brackets; each subsequent item adds one comma.
+    let len = serde_json::to_vec(&item).map_err(internal)?.len() + usize::from(!items.is_empty());
+    if *bytes + len > foldvia_protocol::MAX_CONTROL_BYTES {
+        return Ok(false);
+    }
+    *bytes += len;
+    items.push(item);
+    Ok(true)
 }
 
 impl Directory {
@@ -1026,8 +1070,7 @@ mod tests {
             files: true,
             ..Default::default()
         };
-        // One host admits at most eight concurrent sessions; that is the real
-        // upper bound for pending requests and the poll slice must cover it.
+        // All eight legal requests must be delivered across bounded polls.
         const PENDING: usize = 8;
         let mut expected = HashSet::new();
         for index in 0..PENDING {
@@ -1060,17 +1103,18 @@ mod tests {
                 .unwrap_or_else(|error| panic!("join {index} failed: {error:?}"));
             expected.insert(offer.authorization.grant.session);
         }
-        let first = directory.poll(&host.lease, 100).unwrap();
-        assert_eq!(
-            first.offers.len(),
-            PENDING,
-            "every admitted pending request is offered, not just the first two"
-        );
-        let seen: HashSet<_> = first
-            .offers
-            .iter()
-            .map(|o| o.authorization.grant.session)
-            .collect();
+        let mut seen = HashSet::new();
+        for _ in 0..PENDING {
+            let page = directory.poll(&host.lease, 100).unwrap();
+            let wire = serde_json::to_vec(&page).unwrap();
+            assert!(wire.len() <= foldvia_protocol::MAX_CONTROL_BYTES);
+            let page: HostQueue = serde_json::from_slice(&wire).unwrap();
+            assert!(!page.offers.is_empty());
+            seen.extend(page.offers.iter().map(|o| o.authorization.grant.session));
+            if seen.len() == PENDING {
+                break;
+            }
+        }
         assert_eq!(seen, expected);
     }
     /// Approving at the end of the authorization window produced a 204 that the

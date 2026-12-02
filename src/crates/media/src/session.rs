@@ -266,10 +266,11 @@ impl MediaSession {
         self.pacer.set_rate(self.video_rate(now));
     }
     /// The actor has discarded every outstanding scheduled packet. Release
-    /// their pacing debt and repair cache before scheduling an independent IDR.
+    /// their pacing debt before scheduling an independent IDR. Sent fragments
+    /// remain repairable until their original deadline; abandoning the local
+    /// send queue does not mean the receiver has abandoned its reference chain.
     pub fn discard_outbound(&mut self, now: Instant) {
-        self.cache.clear();
-        self.cache_bytes = 0;
+        self.expire(now);
         self.pacer = Pacer::new(self.video_rate(now), now).unwrap();
     }
     pub fn prepare(
@@ -569,7 +570,7 @@ mod tests {
         assert_eq!(sender.budget(now).bulk_bytes_per_second, 0);
     }
     #[test]
-    fn independent_keyframe_releases_cancelled_pacing_and_repair_debt() {
+    fn independent_keyframe_releases_pacing_but_retains_unexpired_repairs() {
         let now = Instant::now();
         let mut sender = MediaSession::new(1, 1, MediaKind::H264, now).unwrap();
         let (mut header, _) = MediaHeader::parse(video_packets(1, true, 100).remove(0)).unwrap();
@@ -584,26 +585,27 @@ mod tests {
             )
             .unwrap();
         assert!(first.last().unwrap().ready > now + Duration::from_millis(100));
+        let cached_bytes = sender.cache_bytes;
         sender.discard_outbound(now);
-        assert!(
-            sender
-                .repair(
-                    &Nack {
-                        stream: 1,
-                        generation: 1,
-                        sequence: 1,
-                        missing: vec![0]
-                    },
-                    now
-                )
-                .unwrap()
-                .is_empty()
-        );
+        let nack = Nack {
+            stream: 1,
+            generation: 1,
+            sequence: 1,
+            missing: vec![0],
+        };
+        assert_eq!(sender.cache_bytes, cached_bytes);
         header.sequence = 2;
         let second = sender
             .prepare(header, data, now, now + Duration::from_millis(250), true)
             .unwrap();
         assert_eq!(second.first().unwrap().ready, now);
+        assert_eq!(sender.repair(&nack, now).unwrap().len(), 1);
+        assert!(
+            sender
+                .repair(&nack, now + Duration::from_millis(251))
+                .unwrap()
+                .is_empty()
+        );
     }
     #[test]
     fn slow_codec_initialization_does_not_consume_the_first_frame_budget() {

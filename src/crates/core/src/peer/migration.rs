@@ -171,10 +171,7 @@ impl PeerNode {
             .connect(network.reliable, network.certificate)
             .await?;
         let pending = PendingConnection(Some(standby.clone()));
-        let (mut tx, mut rx) = standby
-            .open_bi()
-            .await
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+        let (mut tx, mut rx) = standby.open_bi().await.map_err(TransportError::from)?;
         transport::write_control(
             &mut tx,
             &self.profile.network_hello(
@@ -227,27 +224,21 @@ impl PeerNode {
                     address,
                     "remotelink",
                 )
-                .map_err(|e| TransportError::Connection(e.to_string()))?
+                .map_err(TransportError::from)?
                 .await
-                .map_err(|e| TransportError::Connection(e.to_string()))?
+                .map_err(TransportError::from)?
         } else {
             endpoint
                 .accept()
                 .await
                 .ok_or(PeerError::Unreachable)?
                 .await
-                .map_err(|e| TransportError::Connection(e.to_string()))?
+                .map_err(TransportError::from)?
         };
         let (send, receive) = if role == SessionRole::Controller {
-            connection
-                .open_bi()
-                .await
-                .map_err(|e| TransportError::Connection(e.to_string()))?
+            connection.open_bi().await.map_err(TransportError::from)?
         } else {
-            connection
-                .accept_bi()
-                .await
-                .map_err(|e| TransportError::Connection(e.to_string()))?
+            connection.accept_bi().await.map_err(TransportError::from)?
         };
         let grant = peer.streams.grant();
         let reliable = records::handshake(
