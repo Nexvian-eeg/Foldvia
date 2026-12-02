@@ -6,7 +6,7 @@
 
 - 唯一版本来源是 `src/Cargo.toml` 的 Workspace `version`，客户端通过 `foldvia_core::APP_VERSION` 读取，Windows 文件属性与发布工作流读取同一值。
 - 软件版本使用 SemVer；线协议版本独立，当前为 5，不随软件版本自动变化。
-- 首个公开版本为 `0.1.0`，标签格式 `v0.1.0`。
+- 发布标签为 `v<Workspace version>`；实际版本只读 Workspace，不在文档另外维护首发版本号。
 
 ## 更新源
 
@@ -44,6 +44,7 @@
 - 下载和校验全部完成后弹出更新窗口，展示版本、发布说明与活动会话提示，提供「稍后更新」「重启并更新」；「稍后更新」保留安装包，可在设置页再次触发。
 - 确认后客户端先拒绝非严格升级的版本，锁定安装包文件并重新校验 SHA-256，再以普通权限启动 Inno Setup，由 Setup 自行弹出 UAC；客户端只有在检测到 Setup 写入的、与本次尝试一次性 token 匹配的 `uac-ready.flag` 后才正常退出。
 - UAC 被取消时 Setup 不产生该文件，客户端保持运行并保留安装包。Setup 在写 flag 后等待 `Global\Foldvia.Client` / `Local\Foldvia.Client` 互斥量释放，避免覆盖仍在运行的可执行文件；同名互斥量覆盖同一会话与同一用户的跨会话场景。
+- 更新尝试缺少确认 token、确认路径无效、确认文件无法写入或等待客户端退出超时，Setup 均中止；不能继续调用 Restart Manager 强制结束尚未完成交接的客户端。普通手动安装不带更新标志，仍走正常安装流程。
 - Setup 以 `/SILENT /CLOSEAPPLICATIONS /NORESTART` 静默覆盖安装，仅替换 `{app}` 内的程序文件；配置、账号、设备身份与自建服务器设置在 `%LOCALAPPDATA%\Foldvia`，不受影响。
 - 安装完成后 Setup 通过 `[Run] runasoriginaluser` 以原用户普通权限重启客户端。
 - 安装前写入 `updates/pending.json`；启动时对比 `APP_VERSION`：版本已达目标即视为成功，清理标记与旧安装包；否则提示“上次更新未完成或已取消”并保留安装包，不做自动重试安装。等待 UAC 超时会保留标记，因为 Setup 仍可能继续完成安装。

@@ -61,10 +61,10 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal --component clippy
       - name: Check server and shared layers
-        run: cargo clippy --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol --all-targets -- -D warnings
+        run: cargo clippy --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol -p foldvia-platform --all-targets -- -D warnings
       - name: Test server security and transport
-        run: cargo test --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol --lib
+        run: cargo test --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol -p foldvia-platform --lib
       - name: Test authorization and real dual-plane sockets
-        run: cargo test --locked -p foldvia-server --test device_authorization --test dual_plane
+        run: cargo test --locked -p foldvia-server --test device_authorization --test dual_plane --test file_preflight --test file_cancellation --test server_restart
       - name: Build Linux release server
         run: cargo build --locked --release -p foldvia-server

@@ -2,6 +2,8 @@
 
 生产捕获仅使用 Rust `windows` 原生绑定调用 Windows.Graphics.Capture（WGC）。已删除 Desktop Duplication 捕获实现；DXGI 保留设备、显示器、适配器和 D3D11 基础设施职责。旧 DDA 的一次真实初帧结果保存在 [性能基线](benchmarks/dxgi-desktop-baseline.json)，不保留第二套捕获后端。
 
+WGC 使用通用 Windows/D3D11 接口，不依赖 NVIDIA 专用采集实现；AMD、Intel 沿用同一后端。适配器与硬件编解码支持仍以实际设备能力及验收为准。
+
 ## 所有权和线程
 
 `WgcCapture`、帧、D3D11 immediate context 和 MF 变换在同一个捕获工作线程使用。`Rc` 生命周期约束阻止帧跨线程移动；WinRT MTA 初始化引用随最后一个本地捕获资源释放。窗口 UI 不拥有捕获状态。
@@ -40,13 +42,19 @@ ContentSize 变化返回 SizeChanged，旧帧代次立即失效，帧池暂停�
 
 目前 GPU 视频路径为 BGRA8 SDR / BT.709 H.264。HDR、AV1、光标像素形状传输及原生新版能力在本机未验证，不宣称已完成。
 
-## 真实验证与计时口径
+## 最新资源验收（2026-12-03）
+
+原重复启停检查仍 **FAIL**：12 轮预热后句柄 435 → 460，没有放宽原 `+16` 上限。不使用 Foldvia 邮箱、帧租约或 GPU 完成队列的原生最小复现同样增长；统一 WinRT 生命周期和关闭后静置 60 秒未消除它。排除自产窗口、直接采集实际显示器也复现了增长。用户确认未开启 NVIDIA 叠加层，模块加载与命名对象关联不能证明具体原因。
+
+`actual_wgc_attached_displays` 已独立执行，通过本机唯一 2560×1600 显示器的 GPU 帧尺寸检查，不读回桌面像素。原组合用例仍保留资源断言。最新日志、受控对照和外部验收方法统一见[工程整治验收](engineering-recovery.md)末节；下列早期句柄稳态样本不再代表当前资源验收通过。
+
+## 历史硬件基准与计时口径
 
 显式忽略测试位于 `platform/src/windows/capture/` 和 `desktop_check.rs`；需要交互式 Windows 桌面。测试只对自己的 D3D11 测试窗读回像素；显示器捕获不保存、读回或传出桌面画面。所有日志位于 `src/verification/hardware/`。
 
 - `actual_wgc_window_lifecycle_and_quality`：已验证捕获像素、光标 API、持帧缩放保护、裁切帧、最小化恢复、30 fps 交付和窗口关闭。
 - `actual_wgc_live_gpu_pipeline`：源窗口独立按 60 fps 绘制，120 个真实 WGC 帧经过 Intel 硬件 H.264 和 GPU 解码/BGRA；最后一轮约 60 fps、编解码/GPU 完成 P95 6.965 ms，额外输入 GPU 复制为 0。报告分别给出邮箱等待、编解码/GPU 完成及原生 compositor 时间戳差，不包含网络或最终显示 swapchain。早期夹具将源应用绘制串行放在上一帧解码后，导致人为源限速；更正夹具后保留原有 50 fps 门槛通过，失败日志保留。
-- `actual_wgc_repeated_lifecycle_and_displays`：默认 12 轮，可通过 FOLDVIA_WGC_CYCLES 显式增加，最终实际运行 64 轮打开/缩放/持帧停止，预热后进程句柄样本 413/413/413/413/413。覆盖所有实际连接显示器；本机只有 1 块 2560×1600 显示器，不构成物理多屏验收。
+- `actual_wgc_repeated_lifecycle_and_displays`：默认 12 轮，可通过 FOLDVIA_WGC_CYCLES 显式增加。早期 64 轮打开/缩放/持帧停止曾记录句柄 413/413/413/413/413；后续复测出现持续增长，以前述最新 FAIL 为准。早期覆盖本机唯一 2560×1600 显示器，不构成物理多屏验收。
 - `actual_wgc_color_bar_quality`：真实 WGC 颜色条→6 Mbps 配置硬件 H.264→GPU 解码；显式使用原生较大帧池，验证 970×621 纹理中 938×589 的有效内容，经 938×588 编解码后比较自己窗口的 1,117,800 个 RGB 分量，PSNR 38.613 dB、MAE 0.673，门槛 32 dB/6。读回只用于该自有测试图，排除窗口边框，不代表文本、运动画面或 HDR 的完整质量验收。
 - `actual_wgc_hardware_adapter_selection`：本机所有枚举硬件 LUID（Intel、NVIDIA RTX 3060 Laptop）分别捕获自己的窗口并核对像素。没有把显卡选择通过等同于所有显卡硬件编码已通过。
 - `actual_desktop_capture_h264_gpu_roundtrip`：真实显示器初帧→1280×800 H.264→GPU 解码，旧 DDA 与 WGC 的结果均排除编解码器初始化。桌面内容及运行环境未固定，单次初帧不能证明延迟优劣。
@@ -55,6 +63,6 @@ SystemRelativeTime 使用 compositor QPC 时间戳；它可能对应即将呈现
 
 原生契约参考：[Microsoft 屏幕捕获文档](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture)、[SystemRelativeTime](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.direct3d11captureframe.systemrelativetime)、[MinUpdateInterval](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturesession.minupdateinterval)。
 
-本轮可审查的纯元数据快照见 [Windows GPU 验证结果](benchmarks/windows-gpu.json)，原始运行日志仍在忽略的 verification 目录；未保存任何捕获图像。
+早期可审查的纯元数据快照见 [Windows GPU 验证结果](benchmarks/windows-gpu.json)，原始运行日志仍在忽略的 verification 目录；未保存任何捕获图像。
 
 本轮扩展基准记录了源端 Present 调用及 DXGI 实际呈现计数，并可在测试进程中用 FOLDVIA_WGC_SOURCE_SYNC_INTERVAL=0/1 比较两种源呈现方式。曾出现约 35 fps 的失败，增加诊断后两种方式均复测约 60 fps；失败日志保留为 video-platform-hardware.log、wgc-live-diagnostic.log 和 wgc-live-unique-pictures.log，不能把该变化全归因为捕获代码修复或宣称所有源的帧率都已稳定。生产代码不读取此测试变量。DXGI 的 Present 调用数与真正显示次数可能不同，依据[帧统计文档](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/ns-dxgi-dxgi_frame_statistics)。原有 120 帧不少于 50 fps 的门槛保持不变。

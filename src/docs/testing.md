@@ -52,6 +52,10 @@ powershell -File tools\ui_smoke.ps1 -Out verification\local\ui
 
 `ui_files.ps1` 使用真实 Release 客户端、隔离的环回账号及加密文件会话。27 个自产文件跨四页加载后，分别通过 UI 下载第一页与末页条目并核对内容。夹具以随机私有目录持有账号与下载数据，退出后只删除该目录；原始日志及截图保留。它同时覆盖 Windows 扩展路径，不是公网性能测试。
 
+安装/更新交接变更另运行 `pwsh -File tools/installer_smoke.ps1`（需要本机 Inno Setup 6 和已构建 Release 客户端），不加入普通每日门禁。该检查使用私有安装身份，范围和真实 UAC 边界见[发布流程](release.md)。
+
+`video_session::two_hour_authorized_audio_video_soak` 复用现有真实中继、WGC/H.264、WASAPI、文件/文本及可见性夹具，额外保持 7200 秒；自产音源需独立启动 `audio_tone 7320` 并通过 `REMOTELINK_AUDIO_TONE_PID` 指定。保持期每 30 秒检查呈现进展及同一声音观察器识别的 997 Hz 信号，任何视频代次重启、声音失效、任务结束或状态超时均失败。诊断轨迹有界，不保存画面/声音。此项不等于两小时独立视觉识别、物理显示延迟或公网双机稳定性。
+
 ## 覆盖范围
 
 | 维度 | 现有手段 | 说明 |

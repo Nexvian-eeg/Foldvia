@@ -87,6 +87,10 @@ begin
   Flag := ExpandConstant('{param:UPDATEFLAG|}');
   if Flag = '' then
     Exit;
+  // An update attempt must fail closed if its acknowledgement is invalid or
+  // cannot be persisted. Otherwise Restart Manager could close a live client
+  // that never received permission to exit.
+  Result := False;
   if (Length(Flag) >= 2) and (Flag[1] = '"') and (Flag[Length(Flag)] = '"') then
     Flag := Copy(Flag, 2, Length(Flag) - 2);
   Ack := ExpandConstant('{param:UPDATEACK|}');
@@ -96,7 +100,8 @@ begin
   if (CompareText(ExtractFileDir(Flag), Directory) <> 0) or
      (CompareText(ExtractFileName(Flag), 'uac-ready.flag') <> 0) then
     Exit;
-  SaveStringToFile(Flag, Ack, False);
+  if not SaveStringToFile(Flag, Ack, False) then
+    Exit;
   // The client exits after seeing the flag; wait for its mutex before the
   // executable is replaced. The timeout is a safety net only.
   Waited := 0;
@@ -105,4 +110,5 @@ begin
     Sleep(100);
     Waited := Waited + 1;
   end;
+  Result := not CheckForMutexes('Global\Foldvia.Client,Local\Foldvia.Client');
 end;

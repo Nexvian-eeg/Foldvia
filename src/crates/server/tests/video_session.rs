@@ -769,6 +769,40 @@ async fn run_case(
     audio: bool,
     visual: bool,
 ) {
+    run_case_for(request, route, audio, visual, Duration::ZERO).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "two hours of actual authorized relay H.264/WASAPI; separately launch owned audio_tone for 7320 seconds"]
+async fn two_hour_authorized_audio_video_soak() {
+    assert!(
+        std::env::var("REMOTELINK_AUDIO_TONE_PID")
+            .unwrap()
+            .parse::<u32>()
+            .unwrap()
+            != std::process::id()
+    );
+    tokio::time::timeout(
+        Duration::from_secs(7320),
+        run_case_for(
+            Default::default(),
+            foldvia_protocol::Route::Relay,
+            true,
+            false,
+            Duration::from_secs(7200),
+        ),
+    )
+    .await
+    .expect("two-hour media acceptance timed out");
+}
+
+async fn run_case_for(
+    request: foldvia_protocol::video::VideoRequest,
+    route: foldvia_protocol::Route,
+    audio: bool,
+    visual: bool,
+    soak: Duration,
+) {
     if let Ok(filter) = std::env::var("RUST_LOG") {
         let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
     }
@@ -1354,6 +1388,58 @@ async fn run_case(
             break report;
         }
     };
+    if !soak.is_zero() {
+        let start = Instant::now();
+        let mut checkpoint = start;
+        let mut presented = recovered.presented;
+        let probe = audio_probe
+            .as_ref()
+            .expect("soak requires the owned audio observer");
+        let mut signals = probe.signal_packets();
+        while start.elapsed() < soak {
+            let status = next_status(&mut viewer_reports, &mut video_jobs, &mut viewer_trace).await;
+            assert_eq!(
+                status.generation, recovered.generation,
+                "unexpected video restart during soak"
+            );
+            assert!(
+                status.audio,
+                "audio failed during soak: {:?}",
+                status.audio_status
+            );
+            // Retain bounded diagnostics; the soak does not need every status
+            // sample from two hours of operation in its final JSON.
+            if viewer_trace.len() > 256 {
+                viewer_trace.drain(..128);
+            }
+            while let Ok(status) = host_reports.try_recv() {
+                host_trace.push(status);
+            }
+            if host_trace.len() > 256 {
+                host_trace.drain(..128);
+            }
+            if checkpoint.elapsed() >= Duration::from_secs(30) {
+                assert!(status.presented > presented, "video stalled during soak");
+                let observed = probe.signal_packets();
+                let sound_packets = observed - signals;
+                assert!(sound_packets >= 20, "owned audio disappeared during soak");
+                println!(
+                    "soak seconds={} presented={} sound_packets={} generation={}",
+                    start.elapsed().as_secs(),
+                    status.presented,
+                    sound_packets,
+                    status.generation
+                );
+                signals = observed;
+                checkpoint = Instant::now();
+                presented = status.presented;
+            }
+        }
+        println!(
+            "continuous audio/video hold completed: {} seconds",
+            start.elapsed().as_secs()
+        );
+    }
     // Static content is valid indefinitely; it must not trigger a fake stall.
     fixture
         .animated
@@ -1405,6 +1491,7 @@ async fn run_case(
     report["concurrent_clipboard_bytes"] = clipboard_bytes.into();
     report["requested_video_profile"] = serde_json::to_value(request).unwrap();
     report["audio"] = serde_json::to_value(sound).unwrap();
+    report["continuous_media_seconds"] = soak.as_secs().into();
     report["audio_source"] = if audio {
         "separately launched owned 997-Hz tone; production system capture excludes Foldvia process; native receiver measurement includes only this test's rendered audio; no saved samples".into()
     } else {

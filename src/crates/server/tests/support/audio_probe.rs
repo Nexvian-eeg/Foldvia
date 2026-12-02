@@ -3,7 +3,7 @@ use foldvia_platform::win32::audio::{CHANNELS, Loopback, SAMPLE_RATE};
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Instant,
 };
@@ -17,12 +17,15 @@ pub struct Measurement {
 }
 pub struct Probe {
     stop: Arc<AtomicBool>,
+    signals: Arc<AtomicU64>,
     worker: Option<std::thread::JoinHandle<Result<Measurement, String>>>,
 }
 impl Probe {
     pub fn start() -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let running = stop.clone();
+        let signals = Arc::new(AtomicU64::new(0));
+        let observed = signals.clone();
         let (ready, wait) = std::sync::mpsc::sync_channel(1);
         let worker = std::thread::spawn(move || {
             let mut capture = match Loopback::process_tree(std::process::id(), true) {
@@ -58,6 +61,7 @@ impl Probe {
                 measurement.peak_997_amplitude = measurement.peak_997_amplitude.max(amplitude);
                 if amplitude > 0.001 {
                     measurement.signal_packets += 1;
+                    observed.fetch_add(1, Ordering::Relaxed);
                     measurement
                         .first_output_signal_ms
                         .get_or_insert(start.elapsed().as_secs_f64() * 1000.0);
@@ -72,8 +76,12 @@ impl Probe {
             .unwrap();
         Self {
             stop,
+            signals,
             worker: Some(worker),
         }
+    }
+    pub fn signal_packets(&self) -> u64 {
+        self.signals.load(Ordering::Relaxed)
     }
     pub fn finish(mut self) -> Measurement {
         self.stop.store(true, Ordering::Release);

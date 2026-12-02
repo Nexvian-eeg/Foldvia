@@ -7,8 +7,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .unwrap_or_else(|| "15".into())
         .parse()?;
-    if seconds == 0 || seconds > 120 {
-        return Err("duration must be 1..120 seconds".into());
+    // Allow a two-hour media soak plus setup/cleanup, still bounded explicitly.
+    if seconds == 0 || seconds > 3 * 60 * 60 {
+        return Err("duration must be 1..10800 seconds".into());
     }
     let mut output = Output::open()?;
     let mut frame = 0u64;

@@ -195,6 +195,7 @@ jobs:
           cp ../THIRD_PARTY_NOTICES.md artifacts/Foldvia-server-linux-x64/
           cat > artifacts/Foldvia-server-linux-x64/README.txt <<EOF
           Foldvia 折距 $version — Linux x64 服务端
+          构建环境：Ubuntu 24.04，$(getconf GNU_LIBC_VERSION)。运行环境需兼容该 GNU libc 构建。
           设置 FOLDVIA_DATA（目录权限 0700）后运行 ./foldvia-server。
           HTTP 仅监听回环地址，HTTPS 由反向代理提供。线协议 v5。
           EOF
