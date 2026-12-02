@@ -4,7 +4,7 @@ use super::{
     graphics::GraphicsDevice,
     video::{Codec, VideoError},
 };
-use std::{marker::PhantomData, rc::Rc};
+use std::{marker::PhantomData, rc::Rc, sync::Mutex};
 use windows::{
     Win32::{
         Media::MediaFoundation::*,
@@ -18,17 +18,25 @@ use windows::{
 pub(super) struct Foundation {
     _thread: PhantomData<Rc<()>>,
 }
+// COM belongs to each calling thread, but MF and its asynchronous work queues
+// belong to the process. Serialize the last shutdown with a subsequent startup
+// and never shut MF down while another codec or tracked sample still owns it.
+static FOUNDATION_USERS: Mutex<usize> = Mutex::new(0);
 impl Foundation {
     pub fn start() -> Result<Rc<Self>, VideoError> {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         }
-        if let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) } {
+        let mut users = FOUNDATION_USERS.lock().unwrap_or_else(|e| e.into_inner());
+        if *users == 0
+            && let Err(e) = unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }
+        {
             unsafe {
                 CoUninitialize();
             }
             return Err(e.into());
         }
+        *users += 1;
         Ok(Rc::new(Self {
             _thread: PhantomData,
         }))
@@ -36,8 +44,15 @@ impl Foundation {
 }
 impl Drop for Foundation {
     fn drop(&mut self) {
+        let mut users = FOUNDATION_USERS.lock().unwrap_or_else(|e| e.into_inner());
+        *users -= 1;
+        if *users == 0
+            && let Err(error) = unsafe { MFShutdown() }
+        {
+            eprintln!("Foldvia media foundation shutdown failed: {error}");
+        }
+        drop(users);
         unsafe {
-            let _ = MFShutdown();
             CoUninitialize();
         }
     }
@@ -47,19 +62,44 @@ pub(super) struct Transform {
     pub events: Option<IMFMediaEventGenerator>,
     pub name: String,
     pub manager: IMFDXGIDeviceManager,
+    activation: Activated,
     _foundation: Rc<Foundation>,
 }
+/// Own shutdown from the moment activation succeeds, including rejected and
+/// partially configured candidates. Keep MF/COM alive until all native refs drop.
+struct Activated(Option<IMFActivate>);
+impl Activated {
+    fn shutdown(&mut self) -> windows::core::Result<()> {
+        match self.0.take() {
+            Some(activation) => unsafe { activation.ShutdownObject() },
+            None => Ok(()),
+        }
+    }
+}
+impl Drop for Activated {
+    fn drop(&mut self) {
+        if let Err(error) = self.shutdown() {
+            eprintln!("Foldvia codec shutdown failed: {error}");
+        }
+    }
+}
 impl Transform {
+    pub fn is_open(&self) -> bool {
+        self.activation.0.is_some()
+    }
     pub fn foundation(&self) -> Rc<Foundation> {
         self._foundation.clone()
+    }
+    pub fn shutdown(&mut self) -> windows::core::Result<()> {
+        // Encoder owners call this before releasing sample allocators or GPU
+        // converters; Drop also covers discovery/configuration error paths.
+        self.activation.shutdown()
     }
 }
 impl Drop for Transform {
     fn drop(&mut self) {
-        unsafe {
-            if let Ok(shutdown) = self.mft.cast::<IMFShutdown>() {
-                let _ = shutdown.Shutdown();
-            }
+        if let Err(error) = self.shutdown() {
+            eprintln!("Foldvia codec shutdown failed ({}): {error}", self.name);
         }
     }
 }
@@ -201,6 +241,7 @@ fn enumerate(
         let name = allocated_string(activation, &MFT_FRIENDLY_NAME_Attribute)?;
         let opened = (|| {
             let mft: IMFTransform = unsafe { activation.ActivateObject()? };
+            let activated = Activated(Some(activation.clone()));
             let attributes = unsafe { mft.GetAttributes()? };
             let asynchronous = match unsafe { attributes.GetUINT32(&MF_TRANSFORM_ASYNC) } {
                 Ok(v) => v != 0,
@@ -239,6 +280,7 @@ fn enumerate(
                 events,
                 name: name.clone(),
                 manager,
+                activation: activated,
                 _foundation: foundation.clone(),
             })
         })();

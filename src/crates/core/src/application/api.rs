@@ -35,6 +35,8 @@ pub enum Command {
     },
     /// A viewer asks the host for system audio during an authorized session.
     RequestAudio(SessionId),
+    /// Cancel only the pending replacement authorization, keeping the live desktop.
+    CancelAudioRequest(SessionId),
     /// The host withdraws audio from a live session.
     RevokeAudio(SessionId),
     /// The viewer mutes or restores local playback without changing permission.

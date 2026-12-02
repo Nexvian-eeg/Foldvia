@@ -115,6 +115,11 @@ pub fn upload_path(remote_directory: &str, source: &Path) -> Result<String, File
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or(FileError::Protocol)?;
+    remote_child(remote_directory, name)
+}
+/// Join a peer path without interpreting it using the controller's OS rules.
+/// Windows verbatim paths require backslashes, including on a Linux viewer.
+pub fn remote_child(remote_directory: &str, name: &str) -> Result<String, FileError> {
     validate_name(name)?;
     if remote_directory.is_empty()
         || remote_directory.len() > MAX_PATH_BYTES
@@ -122,10 +127,14 @@ pub fn upload_path(remote_directory: &str, source: &Path) -> Result<String, File
     {
         return Err(FileError::Protocol);
     }
+    let separator = if remote_directory.starts_with('/') {
+        '/'
+    } else {
+        '\\'
+    };
     let target = format!(
-        "{}/{}",
-        remote_directory.trim_end_matches(['/', '\\']),
-        name
+        "{}{separator}{name}",
+        remote_directory.trim_end_matches(['/', '\\'])
     );
     if target.len() > MAX_PATH_BYTES {
         return Err(FileError::Protocol);
@@ -617,6 +626,18 @@ async fn receive_data(stream: &mut SecureStream) -> Result<bytes::Bytes, FileErr
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    #[test]
+    fn peer_children_preserve_windows_verbatim_and_unix_paths() {
+        for (directory, expected) in [
+            (r"\\?\C:\owned", r"\\?\C:\owned\file.txt"),
+            (r"C:\", r"C:\file.txt"),
+            ("/", "/file.txt"),
+            ("/owned/", "/owned/file.txt"),
+        ] {
+            assert_eq!(remote_child(directory, "file.txt").unwrap(), expected);
+        }
+        assert!(remote_child(r"\\?\C:\owned", "../escape").is_err());
+    }
     #[test]
     fn remote_paths_cannot_select_devices_ads_or_parent_directories() {
         for path in [

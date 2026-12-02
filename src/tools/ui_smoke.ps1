@@ -22,7 +22,8 @@ param(
     [string]$Out = ".tmp/ui-smoke",
     [switch]$Keep,
     [int]$StartupSeconds = 4,
-    [switch]$DamagedProfile
+    [switch]$DamagedProfile,
+    [ValidateSet('native', '1', '1.5')][string]$Scale = 'native'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,82 +64,7 @@ if ($DamagedProfile) { $settings = '{"lan_only":' }
 $settingsPath = Join-Path $profileDir 'settings.json'
 [IO.File]::WriteAllText($settingsPath, $settings, (New-Object System.Text.UTF8Encoding($false)))
 
-$drawingReferences = @([System.Drawing.Bitmap].Assembly.Location, [System.Drawing.Rectangle].Assembly.Location) | Select-Object -Unique
-if ($PSVersionTable.PSEdition -eq 'Core') {
-    $framework = Split-Path -Parent ([System.Drawing.Bitmap].Assembly.Location)
-    $drawingReferences = @($drawingReferences) + @('System.Threading.Thread') + @(
-        Get-ChildItem -LiteralPath $framework -Filter 'System.Private.Windows.*.dll' |
-            Select-Object -ExpandProperty FullName
-    )
-}
-Add-Type -ReferencedAssemblies $drawingReferences -TypeDefinition @'
-using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
-public static class UiSmoke {
-  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
-  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
-  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
-  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
-  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-  [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
-  [DllImport("user32.dll", EntryPoint="GetWindowThreadProcessId")] public static extern uint Pid(IntPtr h, out uint pid);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
-  public delegate bool EnumProc(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
-  public static void Init(){ SetProcessDpiAwarenessContext((IntPtr)(-4)); }
-  public static double Scale(IntPtr h){ return GetDpiForWindow(h)/96.0; }
-  public static string Size(IntPtr h){ RECT r; GetWindowRect(h,out r); return (r.Right-r.Left) + "x" + (r.Bottom-r.Top); }
-  public static string Title(IntPtr h){ var s=new System.Text.StringBuilder(256); GetWindowText(h,s,256); return s.ToString(); }
-  public static void Cap(IntPtr h, string p){
-    RECT r; GetWindowRect(h,out r);
-    using(var b=new Bitmap(r.Right-r.Left,r.Bottom-r.Top,PixelFormat.Format32bppArgb))
-    using(var g=Graphics.FromImage(b)){ var dc=g.GetHdc(); PrintWindow(h,dc,2); g.ReleaseHdc(dc); b.Save(p,ImageFormat.Png); }
-  }
-  // Window messages carry client-area pixels, so logical coordinates only need
-  // the DPI scale; the window's screen position is irrelevant.
-  public static void Click(IntPtr h, double lx, double ly){
-    double s = Scale(h);
-    int x = (int)Math.Round(lx*s), y = (int)Math.Round(ly*s);
-    IntPtr lp = (IntPtr)((y << 16) | (x & 0xFFFF));
-    SendMessage(h, 0x0200, IntPtr.Zero, lp);          // WM_MOUSEMOVE: hover state
-    System.Threading.Thread.Sleep(80);
-    SendMessage(h, 0x0201, (IntPtr)1, lp);            // WM_LBUTTONDOWN
-    System.Threading.Thread.Sleep(60);
-    SendMessage(h, 0x0202, IntPtr.Zero, lp);          // WM_LBUTTONUP
-    System.Threading.Thread.Sleep(600);
-  }
-  public static void ClickRecovery(IntPtr h){
-    RECT r;
-    if (!GetClientRect(h, out r)) throw new InvalidOperationException("Recovery window client area unavailable");
-    double scale = Scale(h);
-    Click(h, r.Right / scale - 80, r.Bottom / scale - 32);
-  }
-  public static void Key(IntPtr h, uint key){
-    int scan = (int)MapVirtualKey(key, 0) << 16;
-    SendMessage(h, 0x0100, (IntPtr)key, (IntPtr)(scan | 1));
-    SendMessage(h, 0x0101, (IntPtr)key, (IntPtr)(scan | unchecked((int)0xc0000001)));
-    System.Threading.Thread.Sleep(500);
-  }
-  public static IntPtr Find(uint pid){
-    IntPtr found = IntPtr.Zero;
-    EnumWindows((h,l) => {
-      uint p; Pid(h, out p);
-      if (p != pid || !IsWindowVisible(h)) return true;
-      RECT r; if (!GetWindowRect(h, out r)) return true;
-      if (r.Right-r.Left < 400 || r.Bottom-r.Top < 300) return true;
-      var cls = new System.Text.StringBuilder(256); GetClassName(h, cls, 256);
-      var title = new System.Text.StringBuilder(256); GetWindowText(h, title, 256);
-      if (cls.ToString().Contains("Slint") || title.ToString().Contains("Foldvia")) { found = h; return false; }
-      return true;
-    }, IntPtr.Zero);
-    return found;
-  }
-}
-'@
-[UiSmoke]::Init()
+. (Join-Path $PSScriptRoot 'ui_native.ps1')
 
 # --- helpers -----------------------------------------------------------------
 $script:failures = [System.Collections.Generic.List[string]]::new()
@@ -165,7 +91,11 @@ function RegionHash([string]$path, [int]$left, [int]$top, [int]$right, [int]$bot
         return $sum
     } finally { $bmp.Dispose() }
 }
-function TitleHash([string]$path) { RegionHash $path 380 60 700 130 }
+function LogicalHash([string]$path, [int]$left, [int]$top, [int]$right, [int]$bottom) {
+    $scale = [UiSmoke]::Scale($script:window)
+    RegionHash $path ([int]($left * $scale)) ([int]($top * $scale)) ([int]($right * $scale)) ([int]($bottom * $scale))
+}
+function TitleHash([string]$path) { LogicalHash $path 264 60 500 100 }
 function SettingsHeadingHash([string]$path) {
     $scale = [UiSmoke]::Scale($script:window)
     RegionHash $path ([int](285 * $scale)) ([int](174 * $scale)) ([int](560 * $scale)) ([int](203 * $scale))
@@ -174,8 +104,15 @@ function ClickLogical([double]$x, [double]$y) { [UiSmoke]::Click($script:window,
 
 # --- run ---------------------------------------------------------------------
 $stderrPath = Join-Path $Out 'client-stderr.txt'
-$client = Start-Process $Exe -ArgumentList '--data-dir', $profileDir `
-    -RedirectStandardError $stderrPath -PassThru
+$oldScale = $env:SLINT_SCALE_FACTOR
+try {
+    if ($Scale -ne 'native') {
+        $env:SLINT_SCALE_FACTOR = $Scale
+        [UiSmoke]::LogicalScale = [double]::Parse($Scale,[Globalization.CultureInfo]::InvariantCulture)
+    }
+    $client = Start-Process $Exe -ArgumentList '--data-dir', $profileDir `
+        -RedirectStandardError $stderrPath -PassThru
+} finally { $env:SLINT_SCALE_FACTOR = $oldScale }
 try {
     $script:window = [IntPtr]::Zero
     for ($i = 0; $i -lt 80; $i++) {
@@ -280,6 +217,61 @@ try {
     $keyboardHash = SettingsHeadingHash (Shot '06-settings-keyboard')
     if ($headings[$keyboardHash] -ne 'display') { Fail 'Tab and Enter did not activate the display panel' }
     else { Ok 'Tab and Enter activate the display panel' }
+    if (-not $DamagedProfile) {
+        ClickLogical 473 127
+        $beforeDraft = LogicalHash (Shot '08-network-before-draft') 286 334 700 358
+        ClickLogical 410 346
+        [UiSmoke]::Text($script:window, 'https://draft.invalid')
+        ClickLogical 410 566
+        [UiSmoke]::Text($script:window, '37')
+        ClickLogical 800 456
+        $serverDraft = LogicalHash (Shot '08-network-drafts') 286 334 700 358
+        if ($serverDraft -eq $beforeDraft) { Fail 'connection draft did not change through real keyboard input' }
+        ClickLogical 293 127
+        ClickLogical $Layout.SettingAllowControl[0] $Layout.SettingAllowControl[1]
+        Start-Sleep -Seconds 2
+        ClickLogical 473 127
+        if ((LogicalHash (Shot '08-network-after-unrelated-save') 286 334 700 358) -ne $serverDraft) { Fail 'unrelated preference save overwrote connection draft' }
+        ClickLogical 987 566
+        Start-Sleep -Seconds 2
+        if ((Get-Content $settingsPath -Raw | ConvertFrom-Json).upload_limit_mbps -ne 37) { Fail 'upload draft was lost or not persisted' }
+        else { Ok 'upload draft retained across unrelated save and persisted' }
+        if ((LogicalHash (Shot '08-network-after-upload-save') 286 334 700 358) -ne $serverDraft) { Fail 'upload save overwrote connection draft' }
+        else { Ok 'connection draft retained across preference and upload saves' }
+        ClickLogical 373 127
+        ClickLogical 658 251
+        Shot '08-video-custom' | Out-Null
+        ClickLogical 410 295
+        [UiSmoke]::Text($script:window, '1000')
+        ClickLogical 660 295
+        [UiSmoke]::Text($script:window, '700')
+        ClickLogical 910 295
+        [UiSmoke]::Text($script:window, '45')
+        ClickLogical 293 127
+        ClickLogical $Layout.SettingAllowControl[0] $Layout.SettingAllowControl[1]
+        Start-Sleep -Seconds 2
+        ClickLogical 373 127
+        Shot '08-video-after-unrelated-save' | Out-Null
+        ClickLogical 974 338
+        Start-Sleep -Seconds 2
+        $quality = Get-Content $settingsPath -Raw | ConvertFrom-Json
+        if ($quality.video.max_width -ne 1000 -or $quality.video.max_height -ne 700 -or $quality.video.fps -ne 45 -or $quality.video_preset -ne 'custom') { Fail "custom video draft was lost or not persisted: $($quality.video | ConvertTo-Json -Compress)" }
+        else { Ok 'custom video draft retained across unrelated save and persisted' }
+    }
+    if (-not $DamagedProfile) {
+    # A native Slint popup owns Tab navigation, Esc cancellation and the saved
+    # invoking focus. Enter after closing must reopen the same account action.
+    ClickLogical 124 697
+    $modalHeader = LogicalHash (Shot '09-account-modal') 180 128 680 178
+    for ($i = 0; $i -lt 24; $i++) { [UiSmoke]::Key($script:window, 0x09) }
+    [UiSmoke]::Key($script:window, 0x1B)
+    $closedHeader = LogicalHash (Shot '09-modal-closed') 180 128 680 178
+    if ($closedHeader -eq $modalHeader) { Fail 'Escape did not close account popup' }
+    [UiSmoke]::Key($script:window, 0x0D)
+    if ((LogicalHash (Shot '09-modal-reopened') 180 128 680 178) -ne $modalHeader) { Fail 'closing modal did not restore invoking keyboard focus' }
+    else { Ok 'modal Tab navigation, Escape and invoking focus restoration' }
+    [UiSmoke]::Key($script:window, 0x1B)
+    }
     Shot '07-final' | Out-Null
     $client.Refresh()
     if ($client.HasExited) { Fail "client exited during the run (code $($client.ExitCode))" }

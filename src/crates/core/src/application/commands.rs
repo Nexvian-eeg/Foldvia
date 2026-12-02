@@ -72,6 +72,15 @@ impl Actor {
             }
         }
         match command {
+            Command::CancelAudioRequest(id) => {
+                if let Some(session) = self.sessions.get_mut(&id)
+                    && let Some(request) = session.audio_request.take()
+                {
+                    request.abort();
+                    session.view.audio_requested = false;
+                    self.snapshot.status = "已取消声音授权请求，当前画面继续。".into();
+                }
+            }
             Command::RetryAudio(id) => {
                 self.snapshot.status = match self.sessions.get(&id).filter(|s| s.view.audio) {
                     Some(session) => match session

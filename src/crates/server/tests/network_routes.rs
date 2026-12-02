@@ -23,6 +23,38 @@ const PERMISSIONS: Permissions = Permissions {
 mod global_qos;
 #[path = "support/wan.rs"]
 mod wan;
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn idle_and_partial_network_hellos_close_as_unavailable() {
+    let fixture = Fixture::new("127.0.0.1").await;
+    let (address, _, pin) = fixture.host.api().network_addresses().await.unwrap()[0];
+    let endpoint = foldvia_transport::client("127.0.0.1:0".parse().unwrap(), pin).unwrap();
+    let check = |partial: bool| {
+        let endpoint = endpoint.clone();
+        async move {
+            let connection = endpoint
+                .connect(address, "remotelink")
+                .unwrap()
+                .await
+                .unwrap();
+            let _streams = if partial {
+                let (mut send, receive) = connection.open_bi().await.unwrap();
+                send.write_all(&[0]).await.unwrap();
+                Some((send, receive))
+            } else {
+                None
+            };
+            let reason = tokio::time::timeout(Duration::from_secs(7), connection.closed())
+                .await
+                .unwrap();
+            assert!(
+                matches!(&reason, quinn::ConnectionError::ApplicationClosed(close)
+                if close.error_code == foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE.into()),
+                "a deadline must not become an authentication rejection: {reason:?}"
+            );
+        }
+    };
+    tokio::join!(check(false), check(true));
+}
 struct Fixture {
     host: Arc<PeerNode>,
     controller: Arc<PeerNode>,
@@ -129,6 +161,10 @@ impl Fixture {
         shape_peers: bool,
         relay_only: bool,
     ) -> Self {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_test_writer()
+            .try_init();
         let mut state = AppState::new(
             Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
         );

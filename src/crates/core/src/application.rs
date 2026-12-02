@@ -126,6 +126,7 @@ struct Session {
     clipboard: Option<mpsc::Sender<crate::clipboard::SendText>>,
     pending_clipboard: Option<(u64, zeroize::Zeroizing<String>)>,
     intent: Option<Arc<Intent>>,
+    audio_request: Option<AbortHandle>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -134,6 +135,9 @@ impl Drop for Session {
                 .revoke(&self.connection, b"local session released");
         }
         self.abort.abort();
+        if let Some(request) = self.audio_request.take() {
+            request.abort();
+        }
         if let Some(transfer) = &self.transfer {
             transfer.control.cancel();
         }
@@ -190,7 +194,7 @@ enum Event {
     ),
     Started(Result<(Arc<PeerNode>, Option<AccountSession>, bool), registration::Failure>),
     RetryRegistration,
-    Poll(Result<HostQueue, ServiceError>),
+    Poll(Result<HostQueue, ServiceError>, Vec<SessionId>),
     Incoming(Result<quinn::Incoming, String>),
     Accepted(Result<Option<ConnectedPeer>, String>),
     Routed(
@@ -200,7 +204,7 @@ enum Event {
     ),
     Operation(Result<Outcome, String>),
     Connected(Result<Outgoing, String>),
-    AudioReplacement(SessionId, Result<Outgoing, String>),
+    AudioReplacement(SessionId, tokio::task::Id, Result<Outgoing, String>),
     Restored(SessionId, Result<Outgoing, String>),
     Background(Result<(), String>),
     Policy(bool, Result<(), ServiceError>),
@@ -446,6 +450,7 @@ mod tests {
         let termination = Arc::new(crate::peer::LocalTermination::default());
         let mut jobs = JoinSet::new();
         let abort = jobs.spawn(std::future::pending::<Event>());
+        let audio_request = Some(jobs.spawn(std::future::pending::<Event>()));
         let (media_commands, _) = mpsc::channel(1);
         let control = Transfer::default();
         let session = Session {
@@ -453,6 +458,7 @@ mod tests {
             connection: local.clone(),
             termination: termination.clone(),
             abort,
+            audio_request,
             view: SessionView {
                 audio: false,
                 audio_muted: false,
@@ -493,6 +499,7 @@ mod tests {
         ));
         assert!(!termination.can_restore(&local));
         assert_eq!(control.progress().phase, TransferPhase::Cancelling);
+        assert!(matches!(jobs.join_next().await, Some(Err(error)) if error.is_cancelled()));
         assert!(matches!(jobs.join_next().await, Some(Err(error)) if error.is_cancelled()));
         tokio::time::timeout(Duration::from_secs(2), remote.closed())
             .await

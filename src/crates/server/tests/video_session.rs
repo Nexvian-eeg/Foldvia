@@ -71,10 +71,20 @@ mod fixture {
         core::{BOOL, w},
     };
     unsafe extern "system" fn paint(hwnd: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-        if message == WM_LBUTTONUP {
+        if message == WM_MOUSEACTIVATE {
+            // The host and viewer normally have independent desktops. Real
+            // injected host clicks must not steal the same-machine viewer's
+            // foreground. Keep ordinary WGC-capturable window styles.
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
+        if message == WM_LBUTTONUP && unsafe { GetMessageExtraInfo() }.0 as usize != LOCAL_STIMULUS
+        {
             let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
             if state != 0 {
                 let observation = unsafe { &*(state as *const InputObservation) };
+                observation
+                    .last_click_at
+                    .store(super::visual_probe::ticks() as u64, Ordering::Release);
                 observation.position.store(lp.0 as u64, Ordering::Release);
                 observation.clicks.fetch_add(1, Ordering::AcqRel);
                 if observation.click_stimulus.load(Ordering::Acquire) {
@@ -157,9 +167,14 @@ mod fixture {
         }
         unsafe { DefWindowProcW(hwnd, message, wp, lp) }
     }
+    // The local stimulus and remote host share a cursor on this test desktop.
+    // Never count a local click redirected to the source as remote delivery.
+    const LOCAL_STIMULUS: usize = 0x464f4c44;
+    static TITLE_SIDE: AtomicBool = AtomicBool::new(false);
     #[derive(Default)]
     pub struct InputObservation {
         pub clicks: AtomicU64,
+        pub last_click_at: AtomicU64,
         pub position: AtomicU64,
         pub source: Mutex<Option<Vec<(u64, i64)>>>,
         pub changing: AtomicBool,
@@ -174,7 +189,7 @@ mod fixture {
         thread: Option<thread::JoinHandle<()>>,
     }
     impl SourceWindow {
-        fn visible_at_samples(&self) -> [bool; 4] {
+        pub fn visible_at_samples(&self) -> [bool; 4] {
             let _dpi = Dpi::physical();
             let hwnd = HWND(self.raw as _);
             let mut rect = RECT::default();
@@ -203,7 +218,7 @@ mod fixture {
             unsafe {
                 SetWindowPos(
                     HWND(self.raw as _),
-                    Some(HWND_TOP),
+                    Some(HWND_TOPMOST),
                     0,
                     0,
                     0,
@@ -244,7 +259,7 @@ mod fixture {
                 assert_ne!(*CLASS.get_or_init(|| unsafe { RegisterClassW(&class) }), 0);
                 let window = unsafe {
                     CreateWindowExW(
-                        WINDOW_EX_STYLE(0),
+                        WINDOW_EX_STYLE::default(),
                         class.lpszClassName,
                         w!("Foldvia live video verification"),
                         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
@@ -357,6 +372,18 @@ mod fixture {
     }
     pub struct Viewer(pub isize);
     impl Viewer {
+        pub fn input_state(&self) -> String {
+            let mut cursor = POINT::default();
+            unsafe {
+                GetCursorPos(&mut cursor).unwrap();
+            }
+            format!(
+                "viewer={:?}, foreground={:?}, cursor={cursor:?}, cursor_window={:?}",
+                HWND(self.0 as _),
+                unsafe { GetForegroundWindow() },
+                unsafe { GetAncestor(WindowFromPoint(cursor), GA_ROOT) }
+            )
+        }
         pub fn cover_source(&self) {
             let _dpi = Dpi::physical();
             unsafe {
@@ -446,7 +473,36 @@ mod fixture {
             let _dpi = Dpi::physical();
             let hwnd = HWND(self.0 as _);
             unsafe {
-                let _ = SetForegroundWindow(hwnd);
+                SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+                .unwrap();
+                if !SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() != hwnd {
+                    // Use the same native action as a local user, without
+                    // merging the viewer's queue with a Tokio worker queue.
+                    let mut rect = RECT::default();
+                    GetWindowRect(hwnd, &mut rect).unwrap();
+                    Self::inject_at(
+                        hwnd,
+                        POINT {
+                            // Distinct activation points prevent a title-bar
+                            // double click from maximizing the owned viewer.
+                            x: rect.left
+                                + if TITLE_SIDE.fetch_xor(true, Ordering::Relaxed) {
+                                    100
+                                } else {
+                                    220
+                                },
+                            y: rect.top + 16,
+                        },
+                    );
+                }
             }
             let deadline = std::time::Instant::now() + Duration::from_millis(500);
             while unsafe { GetForegroundWindow() } != hwnd && std::time::Instant::now() < deadline {
@@ -475,20 +531,22 @@ mod fixture {
                     as i32,
             };
             assert!(unsafe { ClientToScreen(hwnd, &mut position) }.as_bool());
-            let mut outer = RECT::default();
-            unsafe {
-                GetWindowRect(hwnd, &mut outer).unwrap();
-            }
+            Self::inject_at(hwnd, position)
+        }
+        fn inject_at(hwnd: HWND, position: POINT) -> std::time::Instant {
             let hit = unsafe { GetAncestor(WindowFromPoint(position), GA_ROOT) };
-            let mut class = [0; 128];
-            let length = unsafe { GetClassNameW(hit, &mut class) } as usize;
-            println!(
-                "input preparation: viewer={outer:?}, client={rect:?}, screen_point={position:?}, hit_class={}",
-                String::from_utf16_lossy(&class[..length])
-            );
+            if hit != hwnd {
+                let mut class = [0; 128];
+                let count = unsafe { GetClassNameW(hit, &mut class) } as usize;
+                let mut rect = RECT::default();
+                let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+                eprintln!(
+                    "owned injection precondition: point={position:?}, viewer={hwnd:?} {rect:?}, hit={hit:?} class={}",
+                    String::from_utf16_lossy(&class[..count])
+                );
+            }
             assert_eq!(
-                unsafe { GetAncestor(WindowFromPoint(position), GA_ROOT) },
-                hwnd,
+                hit, hwnd,
                 "refusing mouse injection outside the owned viewer"
             );
             let axis = |p: i32, origin: i32, size: i32| {
@@ -510,20 +568,20 @@ mod fixture {
                     mi: MOUSEINPUT {
                         dx,
                         dy,
-                        dwFlags: flags,
+                        dwFlags: flags
+                            | MOUSEEVENTF_MOVE
+                            | MOUSEEVENTF_ABSOLUTE
+                            | MOUSEEVENTF_VIRTUALDESK,
+                        dwExtraInfo: LOCAL_STIMULUS,
                         ..Default::default()
                     },
                 },
             };
-            let events = [
-                mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
-                mouse(MOUSEEVENTF_LEFTDOWN),
-                mouse(MOUSEEVENTF_LEFTUP),
-            ];
+            let events = [mouse(MOUSEEVENTF_LEFTDOWN), mouse(MOUSEEVENTF_LEFTUP)];
             let injected = std::time::Instant::now();
             assert_eq!(
                 unsafe { SendInput(&events, std::mem::size_of::<INPUT>() as i32) },
-                3
+                2
             );
             injected
         }
@@ -565,7 +623,7 @@ fn observe_input_feedback(
     let viewer = std::mem::ManuallyDrop::new(fixture::Viewer(raw));
     std::thread::sleep(Duration::from_millis(150));
     let mut report = Vec::new();
-    for _ in 0..32 {
+    for sample in 0..32 {
         let sequence = source
             .source
             .lock()
@@ -582,6 +640,21 @@ fn observe_input_feedback(
         let seen = samples
             .into_iter()
             .find_map(|(id, _, seen)| (id == Some(sequence)).then_some(seen));
+        let received = source
+            .last_click_at
+            .load(std::sync::atomic::Ordering::Acquire) as i64;
+        let painted = source
+            .source
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|(id, _)| *id == sequence)
+            .map(|(_, at)| *at);
+        println!(
+            "visual input {sample}: injected={injected}, source_received={received}, source_painted={painted:?}, seen={seen:?}"
+        );
         report.push((sequence, injected, seen));
         if seen.is_none() {
             break;
@@ -641,6 +714,21 @@ async fn wgc_hardware_video_through_current_server_relay() {
     .expect("relay hardware acceptance timed out");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "bounded mixed-load tail regression: three fresh LAN and three fresh relay sessions, original 15 s transfer deadline"]
+async fn repeated_mixed_load_keeps_file_and_text_deadline() {
+    for route in [foldvia_protocol::Route::Lan, foldvia_protocol::Route::Relay] {
+        for round in 0..3 {
+            println!("mixed-load tail regression route={route:?} round={round}");
+            tokio::time::timeout(
+                Duration::from_secs(55),
+                run_case(Default::default(), route, false, false),
+            )
+            .await
+            .expect("mixed-load desktop acceptance timed out");
+        }
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires unlocked desktop, hardware H.264 and separately launched owned audio_tone fixture"]
 async fn wgc_video_audio_files_and_visibility_share_authorized_relay() {
     let tone: u32 = std::env::var("REMOTELINK_AUDIO_TONE_PID")
@@ -681,6 +769,9 @@ async fn run_case(
     audio: bool,
     visual: bool,
 ) {
+    if let Ok(filter) = std::env::var("RUST_LOG") {
+        let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
+    }
     let require_1080 = visual && std::env::var_os("FOLDVIA_VISUAL_1080P").is_some();
     let fixture = if require_1080 {
         fixture::SourceWindow::open_sized(1940, 1090)
@@ -1110,8 +1201,11 @@ async fn run_case(
         {
             assert!(
                 started.elapsed() < Duration::from_secs(2),
-                "real viewer→QUIC/Noise→source input timed out; video task: {:?}",
-                video_jobs.try_join_next()
+                "real viewer→QUIC/Noise→source input timed out; video task: {:?}, input={}, source_visible={:?}, last_viewer={:?}",
+                video_jobs.try_join_next(),
+                viewport.input_state(),
+                fixture.visible_at_samples(),
+                viewer_trace.last()
             );
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -1212,11 +1306,12 @@ async fn run_case(
             status=viewer_reports.recv()=>{viewer_trace.push(status.unwrap());},
             status=host_reports.recv()=>{host_trace.push(status.unwrap());},
             _=&mut transfer_deadline=>panic!(
-                "combined load exceeded 15 s: file_stage={} (0 upload / 1 download / 2 complete), download={:?}, text_stage={} (0 enqueue / 1 host receive / 2 viewer receive / 3 ack / 4 complete), current route={:?} generation={}, host={:?}, viewer={:?}",
+                "combined load exceeded 15 s: file_stage={} (0 upload / 1 download / 2 complete), download={:?}, text_stage={} (0 enqueue / 1 host receive / 2 viewer receive / 3 ack / 4 complete), current route={:?} generation={}, host={:?}, viewer={:?}, host_quic={:?}, viewer_quic={:?}",
                 file_stage.load(std::sync::atomic::Ordering::Relaxed),
                 download_progress.progress(),
                 text_stage.load(std::sync::atomic::Ordering::Relaxed),
-                viewer_peer.route(), viewer_peer.path_generation(), host_trace.last(), viewer_trace.last()
+                viewer_peer.route(), viewer_peer.path_generation(), host_trace.last(), viewer_trace.last(),
+                host_peer.connection.stats(), viewer_peer.connection.stats()
             ),
         }
     }

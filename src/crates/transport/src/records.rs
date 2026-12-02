@@ -45,7 +45,7 @@ pub async fn handshake(
     } else {
         crate::BULK_STREAM_PRIORITY
     })
-    .map_err(|e| TransportError::Connection(e.to_string()))?;
+    .map_err(TransportError::from)?;
     let (local, remote) = match role {
         SessionRole::Host => (grant.grant().host_noise, grant.grant().controller_noise),
         SessionRole::Controller => (grant.grant().controller_noise, grant.grant().host_noise),
@@ -119,18 +119,15 @@ async fn write_raw(stream: &mut quinn::SendStream, bytes: &[u8]) -> Result<(), T
     stream
         .write_all(&(bytes.len() as u32).to_be_bytes())
         .await
-        .map_err(|e| TransportError::Connection(e.to_string()))?;
-    stream
-        .write_all(bytes)
-        .await
-        .map_err(|e| TransportError::Connection(e.to_string()))
+        .map_err(TransportError::from)?;
+    stream.write_all(bytes).await.map_err(TransportError::from)
 }
 async fn read_raw(stream: &mut quinn::RecvStream, maximum: usize) -> Result<Bytes, TransportError> {
     let mut header = [0u8; 4];
     stream
         .read_exact(&mut header)
         .await
-        .map_err(|e| TransportError::Connection(e.to_string()))?;
+        .map_err(TransportError::from)?;
     let n = u32::from_be_bytes(header) as usize;
     if n == 0 || n > maximum {
         return Err(foldvia_protocol::ProtocolError::Length.into());
@@ -139,17 +136,14 @@ async fn read_raw(stream: &mut quinn::RecvStream, maximum: usize) -> Result<Byte
     stream
         .read_exact(&mut data)
         .await
-        .map_err(|e| TransportError::Connection(e.to_string()))?;
+        .map_err(TransportError::from)?;
     Ok(Bytes::from(data))
 }
 impl SecureSender {
     /// Finish after a terminal encrypted response and wait for transport ACK.
     pub async fn finish_and_wait(&mut self) -> Result<(), TransportError> {
         self.finish()?;
-        self.stream
-            .stopped()
-            .await
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+        self.stream.stopped().await.map_err(TransportError::from)?;
         Ok(())
     }
     pub async fn send(&mut self, plaintext: &[u8]) -> Result<(), TransportError> {
@@ -169,9 +163,7 @@ impl SecureSender {
         self.send(&plain).await
     }
     pub fn finish(&mut self) -> Result<(), TransportError> {
-        self.stream
-            .finish()
-            .map_err(|e| TransportError::Connection(e.to_string()))
+        self.stream.finish().map_err(TransportError::from)
     }
 }
 impl SecureReceiver {

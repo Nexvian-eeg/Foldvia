@@ -113,6 +113,7 @@ impl Actor {
                 clipboard: clipboard_allowed.then_some(clip_tx),
                 pending_clipboard: None,
                 intent,
+                audio_request: None,
             },
         );
         self.pending.remove(&id);

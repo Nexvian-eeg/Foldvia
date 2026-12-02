@@ -160,15 +160,16 @@ impl Actor {
                     }
                 }
             }
-            Event::Poll(result) => {
+            Event::Poll(result, ended) => {
                 match result {
                     Ok(queue) => {
                         self.snapshot.online = true;
                         // The server reports a bounded slice of pending offers per
                         // poll, so absent offers stay queued locally until they are
                         // decided or expire instead of disappearing from the UI.
-                        self.pending
-                            .retain(|_, o| o.authorization.grant.expires_at > unix_time());
+                        self.pending.retain(|id, o| {
+                            !ended.contains(id) && o.authorization.grant.expires_at > unix_time()
+                        });
                         if let Some(node) = self.node.clone() {
                             self.routing.retain(|_, expires| *expires > unix_time());
                             for request in queue.paths {
@@ -378,10 +379,18 @@ impl Actor {
                     Err(e) => self.snapshot.status = format!("连接失败：{e}"),
                 }
             }
-            Event::AudioReplacement(id, result) => {
+            Event::AudioReplacement(id, request, result) => {
                 let Some(session) = self.sessions.get_mut(&id) else {
                     return;
                 };
+                if session
+                    .audio_request
+                    .as_ref()
+                    .is_none_or(|active| active.id() != request)
+                {
+                    return;
+                }
+                session.audio_request = None;
                 session.view.audio_requested = false;
                 if session.connection.close_reason().is_some() {
                     return;
@@ -602,7 +611,7 @@ impl Actor {
                 };
                 let incoming = session.view.incoming;
                 match notice {
-                    crate::video::Notice::AudioDenied => {
+                    crate::video::Notice::AudioRevoked => {
                         // The media runtime already stopped the stream: the view
                         // must follow, otherwise the UI keeps showing an active
                         // mute control that no longer reaches any audio path.

@@ -489,8 +489,12 @@ fn sync_settings(
     previous: Option<&Settings>,
     displays: &mut Vec<DisplayChoice>,
 ) {
-    show_displays(ui, displays, s.settings.capture_display.as_deref());
-    ui.set_upload_limit_text(s.settings.upload_limit_mbps.to_string().into());
+    if previous.is_none_or(|old| old.capture_display != s.settings.capture_display) {
+        show_displays(ui, displays, s.settings.capture_display.as_deref());
+    }
+    if previous.is_none_or(|old| old.upload_limit_mbps != s.settings.upload_limit_mbps) {
+        ui.set_upload_limit_text(s.settings.upload_limit_mbps.to_string().into());
+    }
     let preset = match s.settings.video_preset {
         foldvia_core::VideoPreset::Smooth => 0,
         foldvia_core::VideoPreset::Balanced => 1,
@@ -511,7 +515,9 @@ fn sync_settings(
         );
         ui.set_video_custom(preset == 3);
     }
-    ui.set_lan_only(s.settings.lan_only);
+    if previous.is_none_or(|old| old.lan_only != s.settings.lan_only) {
+        ui.set_lan_only(s.settings.lan_only);
+    }
     ui.set_runtime_lan_only(s.settings.lan_only);
     ui.set_block_incoming(s.settings.block_incoming);
     ui.set_allow_incoming(!s.settings.block_incoming);
@@ -519,9 +525,11 @@ fn sync_settings(
     ui.set_request_clipboard(s.settings.request_clipboard);
     ui.set_allow_audio(s.settings.allow_audio);
     ui.set_reduce_motion(s.settings.reduce_motion);
-    ui.set_use_official(s.settings.selected == ServerEndpoint::official());
-    if s.settings.selected != ServerEndpoint::official() {
-        ui.set_server_input(s.settings.selected.as_str().into());
+    if previous.is_none_or(|old| old.selected != s.settings.selected) {
+        ui.set_use_official(s.settings.selected == ServerEndpoint::official());
+        if s.settings.selected != ServerEndpoint::official() {
+            ui.set_server_input(s.settings.selected.as_str().into());
+        }
     }
     ui.set_servers(strings(
         s.settings
@@ -1669,6 +1677,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = controller.clone();
         let w = ui.as_weak();
+        ui.on_cancel_audio_request(move |id| {
+            if let Some(session) = session(&id) {
+                send(&w, &c, Command::CancelAudioRequest(session));
+            }
+        });
+    }
+    {
+        let c = controller.clone();
+        let w = ui.as_weak();
         ui.on_revoke_audio(move |id| {
             if let Some(session) = session(&id) {
                 send(&w, &c, Command::RevokeAudio(session));
@@ -2083,6 +2100,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = controller.clone();
         let w = ui.as_weak();
+        ui.on_remote_child({
+            let w = ui.as_weak();
+            move |path, name| match foldvia_core::files::remote_child(&path, &name) {
+                Ok(path) => path.into(),
+                Err(error) => {
+                    if let Some(ui) = w.upgrade() {
+                        ui.set_status_text(error.to_string().into());
+                    }
+                    SharedString::default()
+                }
+            }
+        });
         ui.on_browse(move |id, path| {
             if let Some(session) = session(&id) {
                 let command = if path.is_empty() {

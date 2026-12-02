@@ -15,6 +15,13 @@ use windows::Win32::{
 fn error(message: &str) -> PlatformError {
     PlatformError::Native(message.into())
 }
+/// Distinguish this process's host injection from local viewer input. A
+/// loopback/nested viewport must never feed its own injected events back into
+/// the network. Other processes keep their independent input semantics.
+pub(super) fn injection_marker() -> usize {
+    static MARKER: u8 = 0;
+    std::ptr::addr_of!(MARKER) as usize ^ (std::process::id() as usize).rotate_left(16)
+}
 fn send(inputs: &[INPUT]) -> Result<(), PlatformError> {
     let desktop =
         unsafe { GetThreadDesktop(GetCurrentThreadId()) }.map_err(|e| error(&e.to_string()))?;
@@ -47,6 +54,7 @@ fn keyboard(scan: ScanCode, down: bool) -> INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
+                dwExtraInfo: injection_marker(),
                 wScan: scan.code as u16,
                 dwFlags: KEYEVENTF_SCANCODE
                     | if scan.extended {
@@ -114,6 +122,7 @@ fn mouse(dwflags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, mouse_data: u32) -> INPUT
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
+                dwExtraInfo: injection_marker(),
                 dx,
                 dy,
                 mouseData: mouse_data,
@@ -382,6 +391,7 @@ impl InputLease {
                                 r#type: INPUT_KEYBOARD,
                                 Anonymous: INPUT_0 {
                                     ki: KEYBDINPUT {
+                                        dwExtraInfo: injection_marker(),
                                         wScan: unit,
                                         dwFlags: KEYEVENTF_UNICODE
                                             | if up {
@@ -413,6 +423,7 @@ impl InputLease {
                         r#type: INPUT_KEYBOARD,
                         Anonymous: INPUT_0 {
                             ki: KEYBDINPUT {
+                                dwExtraInfo: injection_marker(),
                                 wVk: VK_PAUSE,
                                 dwFlags: if up {
                                     KEYEVENTF_KEYUP

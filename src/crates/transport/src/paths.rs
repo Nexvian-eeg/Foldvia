@@ -88,6 +88,10 @@ impl Proxy {
             {
                 tracing::debug!(%error,"authorized UDP carrier ended");
                 on_close(true);
+                link.close_control(
+                    foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE,
+                    b"authorized paths ended",
+                );
                 endpoint.close(
                     foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE.into(),
                     b"authorized paths ended",
@@ -273,6 +277,7 @@ async fn run(
                         if packet.data.len()==1 && matches!(packet.data[0],2|3) {
                             let restore=packet.data[0]==3;
                             on_close(restore);
+                            link.close_control(if restore{foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE}else{0},b"authenticated peer shutdown");
                             proxy.endpoint.close(if restore{foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE}else{0}.into(),b"authenticated peer shutdown");
                             return Ok(());
                         }
@@ -524,6 +529,16 @@ mod socket_tests {
             h.close(
                 foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE.into(),
                 b"owned registration ended",
+            );
+            assert!(
+                tokio::time::timeout(Duration::from_secs(2), cin.receive())
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            assert!(
+                c.close_reason().is_some(),
+                "routed media must not close before reliable termination is classified"
             );
             tokio::time::timeout(Duration::from_secs(2), c.closed())
                 .await

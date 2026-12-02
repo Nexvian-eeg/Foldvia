@@ -44,11 +44,12 @@ pub(super) fn ticks() -> i64 {
 }
 static FREQUENCY: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
 pub(super) struct MarkerObserver {
-    _com: Com,
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
     context: ID3D11DeviceContext,
     staging: ID3D11Texture2D,
+    // Release all WinRT/D3D interfaces before uninitializing this apartment.
+    _com: Com,
 }
 impl MarkerObserver {
     pub(super) fn open(raw: isize) -> windows::core::Result<Self> {
@@ -73,6 +74,13 @@ impl MarkerObserver {
         }
         let device = dev.unwrap();
         let context = ctx.unwrap();
+        // CreateFreeThreaded and the observer's copy/readback share this native
+        // device. Protect its immediate context just as the production device
+        // does, rather than racing compositor work against Map/Copy calls.
+        let multithread: ID3D11Multithread = context.cast()?;
+        unsafe {
+            let _ = multithread.SetMultithreadProtected(true);
+        }
         let dxgi: IDXGIDevice = device.cast()?;
         let projected: IDirect3DDevice =
             unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?;

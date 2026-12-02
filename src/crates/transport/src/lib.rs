@@ -76,10 +76,48 @@ pub enum TransportError {
     Config(String),
     #[error("QUIC connection: {0}")]
     Connection(String),
+    #[error("QUIC connection: {0}")]
+    Quic(#[from] quinn::ConnectionError),
     #[error("end-to-end handshake or authentication failed")]
     Authentication,
     #[error("encrypted channel state is unavailable")]
     State,
+}
+impl From<quinn::WriteError> for TransportError {
+    fn from(error: quinn::WriteError) -> Self {
+        match error {
+            quinn::WriteError::ConnectionLost(reason) => Self::Quic(reason),
+            other => Self::Connection(other.to_string()),
+        }
+    }
+}
+impl From<quinn::ConnectError> for TransportError {
+    fn from(error: quinn::ConnectError) -> Self {
+        Self::Connection(error.to_string())
+    }
+}
+impl From<quinn::ClosedStream> for TransportError {
+    fn from(error: quinn::ClosedStream) -> Self {
+        Self::Connection(error.to_string())
+    }
+}
+impl From<quinn::ReadExactError> for TransportError {
+    fn from(error: quinn::ReadExactError) -> Self {
+        match error {
+            quinn::ReadExactError::ReadError(quinn::ReadError::ConnectionLost(reason)) => {
+                Self::Quic(reason)
+            }
+            other => Self::Connection(other.to_string()),
+        }
+    }
+}
+impl From<quinn::StoppedError> for TransportError {
+    fn from(error: quinn::StoppedError) -> Self {
+        match error {
+            quinn::StoppedError::ConnectionLost(reason) => Self::Quic(reason),
+            other => Self::Connection(other.to_string()),
+        }
+    }
 }
 
 pub struct QuicIdentity {
@@ -327,7 +365,7 @@ pub async fn write_control<T: serde::Serialize>(
     stream
         .write_all(&foldvia_protocol::encode_control(value)?)
         .await
-        .map_err(|e| TransportError::Connection(e.to_string()))
+        .map_err(TransportError::from)
 }
 pub async fn read_control<T: serde::de::DeserializeOwned>(
     stream: &mut quinn::RecvStream,
@@ -336,7 +374,7 @@ pub async fn read_control<T: serde::de::DeserializeOwned>(
     stream
         .read_exact(&mut length)
         .await
-        .map_err(|e| TransportError::Connection(e.to_string()))?;
+        .map_err(TransportError::from)?;
     let count = u32::from_be_bytes(length) as usize;
     if count > MAX_CONTROL_BYTES {
         return Err(ProtocolError::Length.into());
@@ -347,7 +385,7 @@ pub async fn read_control<T: serde::de::DeserializeOwned>(
     stream
         .read_exact(&mut framed[4..])
         .await
-        .map_err(|e| TransportError::Connection(e.to_string()))?;
+        .map_err(TransportError::from)?;
     Ok(foldvia_protocol::decode_control(&framed)?)
 }
 

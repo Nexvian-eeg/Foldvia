@@ -354,6 +354,14 @@ pub async fn run(
         session.phase = Phase::Starting;
     }
     let result = session.drive(&mut incoming, &mut received, &mut jobs).await;
+    // Reliable closure can race any media send, not only the receive/control
+    // branches. Classify at the point drive ends, before native cleanup can
+    // change connection state; an unexplained State on a live carrier stays an
+    // error instead of being hidden as a normal stop.
+    let result = match result {
+        Err(VideoError::Transport(error)) => session.control_failure(error),
+        other => other,
+    };
     if matches!(result, Ok(VideoEnd::Stopped)) && session.peer.connection.close_reason().is_none() {
         let _ = tokio::time::timeout(Duration::from_millis(500), async {
             session
@@ -394,20 +402,14 @@ impl Session {
             let _ = sender.send(notice).await;
         }
     }
-    /// Session-scoped audio authority. The actor never infers audio state from
-    /// settings: every transition here is an explicit user action for this
-    /// session and is reported back to the core through `Notice`.
+    /// Control only capabilities admitted by this carrier. Adding authority
+    /// belongs to the actor's fresh signed-session workflow.
     async fn command(&mut self, command: super::Command) -> Result<(), VideoError> {
         match command {
             super::Command::RetryAudio
                 if self.phase == Phase::Streaming && self.audio.enabled() =>
             {
                 self.audio.retry(&self.control)?;
-            }
-            super::Command::RequestAudio => {
-                if !self.host && self.phase == Phase::Streaming && !self.audio.enabled() {
-                    self.audio.request(&self.control)?;
-                }
             }
             super::Command::RevokeAudio => {
                 if self.host {
@@ -543,7 +545,10 @@ impl Session {
     fn control_failure(&self, error: TransportError) -> Result<VideoEnd, VideoError> {
         if matches!(
             error,
-            TransportError::Connection(_) | TransportError::Io(_) | TransportError::State
+            TransportError::Connection(_)
+                | TransportError::Quic(_)
+                | TransportError::Io(_)
+                | TransportError::State
         ) && self.peer.connection.close_reason().is_some()
         {
             return Ok(VideoEnd::ConnectionClosed);
@@ -558,15 +563,8 @@ impl Session {
             VideoControl::AudioRequest if self.host => {
                 self.send_control(VideoControl::AudioDenied).await?;
             }
-            VideoControl::AudioGrant | VideoControl::AudioDenied if !self.host => {
-                if self
-                    .audio
-                    .control(VideoControl::AudioDenied, &self.control)
-                    .is_ok()
-                {
-                    self.audio_notice(super::Notice::AudioDenied).await;
-                }
-            }
+            // Legacy messages cannot extend the carrier's signed authority.
+            VideoControl::AudioGrant | VideoControl::AudioDenied if !self.host => {}
             VideoControl::AudioRetry { generation }
                 if self.host
                     && generation == self.audio.generation()
@@ -584,7 +582,7 @@ impl Session {
                 let enabled = self.audio.enabled();
                 self.audio.control(audio, &self.control)?;
                 if enabled && !self.audio.enabled() {
-                    self.audio_notice(super::Notice::AudioDenied).await;
+                    self.audio_notice(super::Notice::AudioRevoked).await;
                 }
             }
             VideoControl::InputStatus {

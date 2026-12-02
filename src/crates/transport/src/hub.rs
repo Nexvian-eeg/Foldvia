@@ -477,6 +477,14 @@ impl MediaLink {
     pub fn close(&self) {
         self.route.close();
     }
+    /// Classify the reliable lifetime before releasing a routed media inbox.
+    /// Endpoint::close notifies connection drivers asynchronously, so it cannot
+    /// by itself order the consumer's channel closure after the close reason.
+    pub(crate) fn close_control(&self, code: u32, reason: &[u8]) {
+        if let Some(control) = self.route.control.get() {
+            control.connection.close(code.into(), reason);
+        }
+    }
 }
 pub struct MediaInbox {
     inner: Inbox,

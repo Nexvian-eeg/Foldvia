@@ -80,10 +80,8 @@ pub(super) async fn bridge(
     priority: i32,
     traffic: Arc<Traffic>,
 ) -> Result<(), TransportError> {
-    at.set_priority(priority)
-        .map_err(|e| TransportError::Connection(e.to_string()))?;
-    bt.set_priority(priority)
-        .map_err(|e| TransportError::Connection(e.to_string()))?;
+    at.set_priority(priority).map_err(TransportError::from)?;
+    bt.set_priority(priority).map_err(TransportError::from)?;
     let mut at = Counted {
         writer: at,
         traffic: traffic.clone(),

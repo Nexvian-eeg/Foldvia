@@ -190,15 +190,41 @@ component IconBadge inherits Rectangle {
     }
 }
 
-component IconButton inherits Rectangle {    in property <string> icon;
+component KeyboardAction inherits FocusScope {
+    width: 0px;
+    height: 0px;
+    callback activate();
+    key-pressed(event) => {
+        if event.text == Key.Space || event.text == Key.Return {
+            root.activate();
+            return accept;
+        }
+        return reject;
+    }
+}
+
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
     in property <color> tint: Theme.text-secondary;
     in property <bool> enabled: true;
     callback clicked;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    keyboard := KeyboardAction {
+        enabled: root.enabled;
+        activate => { root.clicked(); }
+    }
     horizontal-stretch: 0;
     vertical-stretch: 0;
     width: 28px;
     height: 28px;
     border-radius: Theme.radius-md;
+    border-width: keyboard.has-focus ? 1px : 0px;
+    border-color: Theme.focus;
     background: !root.enabled
         ? transparent
         : touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : transparent;
@@ -215,16 +241,24 @@ component IconButton inherits Rectangle {    in property <string> icon;
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => { keyboard.focus(); root.clicked(); }
     }
 }
 
 component TitleButton inherits Rectangle {
     in property <string> icon;
+    in property <string> label;
     in property <bool> danger-hover: false;
     callback clicked;
+    forward-focus: keyboard;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    keyboard := KeyboardAction { activate => { root.clicked(); } }
     width: 46px;
     height: 32px;
+    border-width: keyboard.has-focus ? 1px : 0px;
+    border-color: Theme.focus;
     background: touch.has-hover ? (root.danger-hover ? #e81123 : Theme.hover) : transparent;
     animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
     Glyph {
@@ -238,20 +272,7 @@ component TitleButton inherits Rectangle {
     }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component KeyboardAction inherits FocusScope {
-    width: 0px;
-    height: 0px;
-    callback activate();
-    key-pressed(event) => {
-        if event.text == Key.Space || event.text == Key.Return {
-            root.activate();
-            return accept;
-        }
-        return reject;
+        clicked => { keyboard.focus(); root.clicked(); }
     }
 }
 
@@ -475,28 +496,15 @@ component TextField inherits Rectangle {
         accepted => { root.accepted(); }
         edited => { root.edited(); }
     }
-    if root.password: Rectangle {
+    if root.password: IconButton {
         x: parent.width - 40px;
         y: (parent.height - 28px) / 2;
         width: 28px;
         height: 28px;
-        border-radius: Theme.radius-sm;
-        background: reveal-touch.has-hover ? Theme.hover : transparent;
-        animate background { duration: Theme.reduce-motion ? 0ms : Theme.motion-fast; easing: Theme.ease-standard; }
-        Glyph {
-            commands: root.reveal ? Icons.eye-off : Icons.eye;
-            width: 16px;
-            height: 16px;
-            x: 6px;
-            y: 6px;
-            tint: Theme.muted;
-            weight: 1.7px;
-        }
-        reveal-touch := TouchArea {
-            enabled: root.enabled;
-            mouse-cursor: pointer;
-            clicked => { root.reveal = !root.reveal; }
-        }
+        enabled: root.enabled;
+        label: root.reveal ? "隐藏密码" : "显示密码";
+        icon: root.reveal ? Icons.eye-off : Icons.eye;
+        clicked => { root.reveal = !root.reveal; }
     }
     Text {
         x: 12px;
@@ -658,9 +666,8 @@ component NavItem inherits Rectangle {
     accessible-role: button;
     accessible-enabled: true;
     accessible-label: root.label;
-    accessible-action-default => { if true { root.clicked(); } }
-    accessible-checkable: true;
-    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    accessible-description: root.selected ? "当前页面" : "";
     keyboard := KeyboardAction {
         enabled: true;
         activate => { root.clicked(); }
@@ -720,12 +727,12 @@ component TabItem inherits Rectangle {
     in property <bool> selected;
     callback clicked;
     forward-focus: keyboard;
-    accessible-role: button;
+    accessible-role: tab;
     accessible-enabled: true;
     accessible-label: root.label;
-    accessible-action-default => { if true { root.clicked(); } }
-    accessible-checkable: true;
-    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
     keyboard := KeyboardAction {
         enabled: true;
         activate => { root.clicked(); }
@@ -1094,6 +1101,7 @@ export component MainWindow inherits Window {
     callback decide(string, bool, bool, bool, bool, bool);
     callback lan-login-hint();
     callback request-audio(string);
+    callback cancel-audio-request(string);
     callback revoke-audio(string);
     callback mute-audio(string, bool);
     callback set-video-preset(int);
@@ -1104,6 +1112,7 @@ export component MainWindow inherits Window {
     callback close-window();
     callback rotate();
     callback browse(string, string);
+    callback remote-child(string, string) -> string;
     callback file-action(string, string, string, string);
     callback disconnect(string);
     callback retry-audio(string);
@@ -1117,6 +1126,30 @@ export component MainWindow inherits Window {
     callback open-download-folder();
     callback open-project-page();
     callback open-releases-page();
+
+    property <int> modal-kind: root.insecure-open ? 6 : root.pending.length > 0 ? 5 : root.update-install-open ? 4 : root.delete-open ? 3 : root.device-open ? 2 : root.account-open ? 1 : 0;
+    changed modal-kind => {
+        modal.close();
+        if root.modal-kind != 0 { modal.show(); }
+    }
+    function close-modal() {
+        if root.modal-kind == 6 {
+            root.insecure-open = false;
+            root.cancel-insecure();
+        } else if root.modal-kind == 5 {
+            if root.pending.length > 0 { root.decide(root.pending[0].id, false, false, false, false, false); }
+        } else if root.modal-kind == 4 {
+            root.update-install-open = false;
+            root.dismiss-update();
+        } else if root.modal-kind == 3 {
+            root.delete-open = false;
+        } else if root.modal-kind == 2 {
+            root.device-open = false;
+            root.device-confirm-remove = false;
+        } else if root.modal-kind == 1 {
+            root.close-account();
+        }
+    }
 
     // ---- 视觉动效状态：只驱动过渡表现，不参与任何业务判断 ----
     property <bool> page-visible: true;
@@ -1289,9 +1322,9 @@ export component MainWindow inherits Window {
             y: 0px;
             width: 138px;
             height: 32px;
-            TitleButton { icon: Icons.minimize; clicked => { root.minimize-window(); } }
-            TitleButton { icon: root.maximized ? Icons.restore : Icons.maximize; clicked => { root.toggle-maximize(); } }
-            TitleButton { icon: Icons.close; danger-hover: true; clicked => { root.close-window(); } }
+            TitleButton { label: "最小化窗口"; icon: Icons.minimize; clicked => { root.minimize-window(); } }
+            TitleButton { label: root.maximized ? "还原窗口" : "最大化窗口"; icon: root.maximized ? Icons.restore : Icons.maximize; clicked => { root.toggle-maximize(); } }
+            TitleButton { label: "关闭窗口"; icon: Icons.close; danger-hover: true; clicked => { root.close-window(); } }
         }
 
         // ---------------- 侧边栏 ----------------
@@ -1461,8 +1494,15 @@ export component MainWindow inherits Window {
                     weight: 1.8px;
                 }
                 account-touch := TouchArea {
+                    forward-focus: account-touch-key;
+                    accessible-role: button;
+                    accessible-label: root.account-name == "" ? "登录账号" : "管理账号";
+                    accessible-action-default => { account-touch.clicked(); }
+                    account-touch-key := KeyboardAction { activate => { account-touch.clicked(); } }
+                    Rectangle { width: parent.width; height: parent.height; background: transparent;
+                        border-width: account-touch-key.has-focus ? 1px : 0px; border-color: Theme.focus; }
                     mouse-cursor: pointer;
-                    clicked => {
+                    clicked => { account-touch-key.focus();
                         if root.runtime-lan-only {
                             root.lan-login-hint();
                         } else {
@@ -1655,6 +1695,7 @@ export component MainWindow inherits Window {
                                                         }
                                                     }
                                                     IconButton {
+                                                        label: "复制连接口令";
                                                         icon: Icons.copy;
                                                         tint: Theme.accent;
                                                         enabled: root.online && root.local-number != "";
@@ -1691,6 +1732,7 @@ export component MainWindow inherits Window {
                                                         }
                                                     }
                                                     IconButton {
+                                                        label: "更换临时验证码";
                                                         icon: Icons.refresh;
                                                         tint: Theme.accent;
                                                         enabled: root.online && !root.busy;
@@ -1867,13 +1909,22 @@ export component MainWindow inherits Window {
                                                 vertical-alignment: center;
                                                 overflow: elide;
                                             }
-                                            HorizontalLayout {
+                                            Rectangle {
                                                 x: parent.width - 300px;
                                                 y: 6px;
                                                 width: 296px;
                                                 height: 36px;
-                                                spacing: 6px;
-                                                alignment: end;
+                                                clip: true;
+                                                Flickable {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    viewport-width: Math.max(self.width, session-actions.preferred-width);
+                                                    viewport-height: self.height;
+                                                    session-actions := HorizontalLayout {
+                                                        width: Math.max(parent.width, self.preferred-width);
+                                                        height: 32px;
+                                                        spacing: Theme.space-1;
+                                                        alignment: end;
                                                 if session.desktop && !session.incoming && !session.audio && !session.audio-requested: AppButton {
                                                     min-width: 64px;
                                                     max-width: 64px;
@@ -1881,18 +1932,18 @@ export component MainWindow inherits Window {
                                                     text: "声音";
                                                     clicked => { root.request-audio(session.id); }
                                                 }
-                                                if session.desktop && !session.incoming && !session.audio && session.audio-requested: Text {
-                                                    text: "等待对方授权…";
-                                                    font-size: Theme.font-caption;
-                                                    color: Theme.muted;
-                                                    vertical-alignment: center;
+                                                if session.desktop && !session.incoming && !session.audio && session.audio-requested: AppButton {
+                                                    text: "取消声音请求";
+                                                    clicked => { root.cancel-audio-request(session.id); }
                                                 }
                                                 if session.desktop && !session.incoming && session.audio: IconButton {
+                                                    label: "声音静音切换";
                                                     icon: session.audio-muted ? Icons.eye-off : Icons.eye;
                                                     tint: session.audio-muted ? Theme.muted : Theme.accent;
                                                     clicked => { root.mute-audio(session.id, !session.audio-muted); }
                                                 }
                                                 if session.desktop && !session.incoming && session.audio: IconButton {
+                                                    label: "重试声音";
                                                     icon: Icons.refresh;
                                                     tint: Theme.accent;
                                                     clicked => { root.retry-audio(session.id); }
@@ -1920,9 +1971,12 @@ export component MainWindow inherits Window {
                                                     clicked => { root.selected-session = session.id; root.page = 2; }
                                                 }
                                                 IconButton {
+                                                    label: "断开会话";
                                                     icon: Icons.power;
                                                     tint: Theme.danger;
                                                     clicked => { root.disconnect(session.connection); }
+                                                }
+                                            }
                                                 }
                                             }
                                         }
@@ -2127,12 +2181,19 @@ export component MainWindow inherits Window {
                                     }
                                     // 点击名称区域进入低频管理，避免每行堆叠管理按钮。
                                     row-touch := TouchArea {
+                                        forward-focus: row-touch-key;
+                                        accessible-role: button;
+                                        accessible-label: "设备详情 " + device.name;
+                                        accessible-action-default => { row-touch.clicked(); }
+                                        row-touch-key := KeyboardAction { activate => { row-touch.clicked(); } }
+                                        Rectangle { width: parent.width; height: parent.height; background: transparent;
+                                            border-width: row-touch-key.has-focus ? 1px : 0px; border-color: Theme.focus; }
                                         x: 0px;
                                         y: 0px;
                                         width: parent.width - 204px;
                                         height: parent.height;
                                         mouse-cursor: pointer;
-                                        clicked => {
+                                        clicked => { row-touch-key.focus();
                                             root.open-device(device.id, device.name, device.online, device.local);
                                         }
                                     }
@@ -2234,6 +2295,7 @@ export component MainWindow inherits Window {
                                 height: 66px;
                                 spacing: 6px;
                                 IconButton {
+                                    label: "向前滚动设备";
                                     icon: Icons.chevron-left;
                                     visible: device-flicker.viewport-x < 0px;
                                     clicked => { device-flicker.viewport-x = Math.min(0px, device-flicker.viewport-x + 260px); }
@@ -2299,13 +2361,21 @@ export component MainWindow inherits Window {
                                                     text: "本机";
                                                 }
                                                 card-touch := TouchArea {
+                                                    forward-focus: card-touch-key;
+                                                    accessible-role: button;
+                                                    accessible-label: "文件连接 " + device.name;
+                                                    accessible-enabled: !device.local;
+                                                    accessible-action-default => { if !device.local { card-touch.clicked(); } }
+                                                    card-touch-key := KeyboardAction { enabled: !device.local; activate => { card-touch.clicked(); } }
+                                                    Rectangle { width: parent.width; height: parent.height; background: transparent;
+                                                        border-width: card-touch-key.has-focus ? 1px : 0px; border-color: Theme.focus; }
                                                     x: 0px;
                                                     y: 0px;
                                                     width: parent.width - (device.local ? 0px : 78px);
                                                     height: parent.height;
                                                     enabled: !device.local;
                                                     mouse-cursor: pointer;
-                                                    clicked => {
+                                                    clicked => { card-touch-key.focus();
                                                         if device.online && !root.busy && root.account-name != "" {
                                                             root.connect-pending = true;
                                                             root.connect-device(device.id);
@@ -2327,6 +2397,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 IconButton {
+                                    label: "向后滚动设备";
                                     icon: Icons.chevron-right;
                                     visible: device-cards.preferred-width + device-flicker.viewport-x > device-flicker.width;
                                     clicked => { device-flicker.viewport-x = Math.max(device-flicker.width - device-cards.preferred-width, device-flicker.viewport-x - 260px); }
@@ -2344,6 +2415,7 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             IconButton {
+                                label: "向前滚动会话";
                                 icon: Icons.chevron-left;
                                 visible: session-flicker.viewport-x < 0px;
                                 clicked => { session-flicker.viewport-x = Math.min(0px, session-flicker.viewport-x + 180px); }
@@ -2370,6 +2442,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             IconButton {
+                                label: "向后滚动会话";
                                 icon: Icons.chevron-right;
                                 visible: session-chips.preferred-width + session-flicker.viewport-x > session-flicker.width;
                                 clicked => { session-flicker.viewport-x = Math.max(session-flicker.width - session-chips.preferred-width, session-flicker.viewport-x - 180px); }
@@ -2578,6 +2651,7 @@ export component MainWindow inherits Window {
                                         }
                                         Rectangle { horizontal-stretch: 1; background: transparent; }
                                         IconButton {
+                                            label: "刷新本地目录";
                                             icon: Icons.refresh;
                                             clicked => { root.local-browse(root.local-path); }
                                         }
@@ -2659,8 +2733,15 @@ export component MainWindow inherits Window {
                                                     vertical-alignment: center;
                                                 }
                                                 local-row-hover := TouchArea {
+                                                    forward-focus: local-row-hover-key;
+                                                    accessible-role: button;
+                                                    accessible-label: entry.name;
+                                                    accessible-action-default => { local-row-hover.clicked(); }
+                                                    local-row-hover-key := KeyboardAction { activate => { local-row-hover.clicked(); } }
+                                                    Rectangle { width: parent.width; height: parent.height; background: transparent;
+                                                        border-width: local-row-hover-key.has-focus ? 1px : 0px; border-color: Theme.focus; }
                                                     mouse-cursor: pointer;
-                                                    clicked => {
+                                                    clicked => { local-row-hover-key.focus();
                                                         if entry.directory {
                                                             root.local-browse(entry.path);
                                                         } else {
@@ -2772,13 +2853,19 @@ export component MainWindow inherits Window {
                                     if root.roots.length > 0: Rectangle {
                                         height: 28px;
                                         clip: true;
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for path in root.roots: Chip {
-                                                text: path;
-                                                selected: root.remote-path == path;
-                                                clicked => { root.remote-path = path; root.browse(root.selected-session, path); }
+                                        Flickable {
+                                            width: parent.width;
+                                            height: parent.height;
+                                            viewport-width: Math.max(self.width, remote-roots.preferred-width);
+                                            viewport-height: self.height;
+                                            remote-roots := HorizontalLayout {
+                                                spacing: Theme.space-1;
+                                                alignment: start;
+                                                for path in root.roots: Chip {
+                                                    text: path;
+                                                    selected: root.remote-path == path;
+                                                    clicked => { root.remote-path = path; root.browse(root.selected-session, path); }
+                                                }
                                             }
                                         }
                                     }
@@ -2831,12 +2918,20 @@ export component MainWindow inherits Window {
                                                     vertical-alignment: center;
                                                 }
                                                 remote-row-hover := TouchArea {
+                                                    forward-focus: remote-row-hover-key;
+                                                    accessible-role: button;
+                                                    accessible-label: entry.name;
+                                                    accessible-enabled: !root.file-busy;
+                                                    accessible-action-default => { if !root.file-busy { remote-row-hover.clicked(); } }
+                                                    remote-row-hover-key := KeyboardAction { enabled: !root.file-busy; activate => { remote-row-hover.clicked(); } }
+                                                    Rectangle { width: parent.width; height: parent.height; background: transparent;
+                                                        border-width: remote-row-hover-key.has-focus ? 1px : 0px; border-color: Theme.focus; }
                                                     enabled: !root.file-busy;
                                                     mouse-cursor: pointer;
-                                                    clicked => {
+                                                    clicked => { remote-row-hover-key.focus();
                                                         root.remote-file = entry.name;
                                                         if entry.directory {
-                                                            root.browse(root.selected-session, root.remote-path + "/" + entry.name);
+                                                            root.browse(root.selected-session, root.remote-child(root.remote-path, entry.name));
                                                         }
                                                     }
                                                 }
@@ -2874,7 +2969,7 @@ export component MainWindow inherits Window {
                                             primary: true;
                                             text: "下载";
                                             enabled: root.download-folder != "" && root.remote-file != "" && !root.file-busy && !root.transfer-busy;
-                                            clicked => { root.file-action(root.selected-session, "download", root.remote-path + "/" + root.remote-file, root.download-folder); }
+                                            clicked => { root.file-action(root.selected-session, "download", root.remote-child(root.remote-path, root.remote-file), root.download-folder); }
                                         }
                                     }
                                     if root.file-tools-open: HorizontalLayout {
@@ -2896,7 +2991,7 @@ export component MainWindow inherits Window {
                                             max-width: 62px;
                                             text: "重命名";
                                             enabled: !root.file-busy && !root.transfer-busy && root.remote-path != "" && root.remote-file != "" && root.new-name != "";
-                                            clicked => { root.file-action(root.selected-session, "rename", root.remote-path + "/" + root.remote-file, root.new-name); }
+                                            clicked => { root.file-action(root.selected-session, "rename", root.remote-child(root.remote-path, root.remote-file), root.new-name); }
                                         }
                                         AppButton {
                                             min-width: 56px;
@@ -2905,7 +3000,7 @@ export component MainWindow inherits Window {
                                             danger: true;
                                             enabled: !root.file-busy && !root.transfer-busy && root.remote-path != "" && root.remote-file != "";
                                             clicked => {
-                                                root.delete-target = root.remote-path + "/" + root.remote-file;
+                                                root.delete-target = root.remote-child(root.remote-path, root.remote-file);
                                                 root.delete-session = root.selected-session;
                                                 root.delete-open = true;
                                             }
@@ -3010,6 +3105,7 @@ export component MainWindow inherits Window {
                                                 indeterminate: session.transfer-indeterminate;
                                             }
                                             if session.transfer-cancellable: IconButton {
+                                                                                 label: "取消文件传输";
                                                 x: parent.width - 30px;
                                                 y: 8px;
                                                 icon: Icons.close;
@@ -3244,6 +3340,7 @@ export component MainWindow inherits Window {
                                                 max-width: 96px;
                                                 horizontal-stretch: 0;
                                                 text <=> root.video-mbps;
+                                                placeholder: "码率上限（Mbps）";
                                             }
                                             Text {
                                                 text: "Mbps";
@@ -3821,9 +3918,26 @@ export component MainWindow inherits Window {
         }
     }
 
+    // One popup confines modal keyboard/accessibility navigation and restores
+    // the invoking control's focus when it closes.
+    modal := PopupWindow {
+        width: root.width;
+        height: root.height;
+        close-policy: no-auto-close;
+        forward-focus: modal-keys;
+        modal-keys := FocusScope {
+            width: root.width;
+            height: root.height;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.close-modal();
+                    return accept;
+                }
+                return reject;
+            }
     // ---------------- 账号 --------------------------------
     Rectangle {
-        visible: root.account-fade > 0.001;
+        visible: root.modal-kind == 1;
         opacity: root.account-fade;
         width: root.width;
         height: root.height;
@@ -4350,6 +4464,7 @@ export component MainWindow inherits Window {
                     }
                 }
                 IconButton {
+                    label: "关闭账号窗口";
                     x: parent.width - 44px;
                     y: 18px;
                     icon: Icons.close;
@@ -4361,7 +4476,7 @@ export component MainWindow inherits Window {
 
     // ---------------- 设备详情 ----------------
     Rectangle {
-        visible: root.device-fade > 0.001;
+        visible: root.modal-kind == 2;
         opacity: root.device-fade;
         width: root.width;
         height: root.height;
@@ -4452,6 +4567,7 @@ export component MainWindow inherits Window {
                 Rectangle { vertical-stretch: 1; background: transparent; }
             }
             IconButton {
+                label: "关闭设备详情";
                 x: parent.width - 42px;
                 y: 13px;
                 icon: Icons.close;
@@ -4462,7 +4578,7 @@ export component MainWindow inherits Window {
 
     // ---------------- 删除确认 ----------------
     Rectangle {
-        visible: root.delete-fade > 0.001;
+        visible: root.modal-kind == 3;
         opacity: root.delete-fade;
         width: root.width;
         height: root.height;
@@ -4528,7 +4644,7 @@ export component MainWindow inherits Window {
 
     // ---------------- 更新安装确认 ----------------
     Rectangle {
-        visible: root.update-install-fade > 0.001;
+        visible: root.modal-kind == 4;
         opacity: root.update-install-fade;
         width: root.width;
         height: root.height;
@@ -4627,7 +4743,7 @@ export component MainWindow inherits Window {
 
     // ---------------- 入站连接确认 ----------------
     Rectangle {
-        visible: root.pending-fade > 0.001 && root.pending.length > 0;
+        visible: root.modal-kind == 5;
         opacity: root.pending-fade;
         width: root.width;
         height: root.height;
@@ -4725,7 +4841,7 @@ export component MainWindow inherits Window {
 
     // ---------------- HTTP 服务器警告 ----------------
     Rectangle {
-        visible: root.insecure-fade > 0.001;
+        visible: root.modal-kind == 6;
         opacity: root.insecure-fade;
         width: root.width;
         height: root.height;
@@ -4795,6 +4911,8 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
+    }
         }
     }
 }

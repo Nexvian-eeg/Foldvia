@@ -38,6 +38,9 @@ impl VideoError {
         use foldvia_transport::TransportError;
         match self {
             Self::Unavailable(_) => true,
+            Self::Transport(TransportError::Quic(error)) => {
+                foldvia_transport::network_interruption(error)
+            }
             Self::Transport(TransportError::Io(error)) => {
                 foldvia_transport::network_unavailable_io(error)
             }
@@ -77,6 +80,14 @@ mod error_tests {
         assert!(!VideoError::from(TransportError::State).recoverable(false));
         assert!(VideoError::from(TransportError::State).recoverable(true));
         assert!(VideoError::from(TransportError::Connection("closed".into())).recoverable(true));
+        assert!(
+            VideoError::from(TransportError::Quic(quinn::ConnectionError::TimedOut))
+                .recoverable(false)
+        );
+        assert!(
+            !VideoError::from(TransportError::Quic(quinn::ConnectionError::LocallyClosed))
+                .recoverable(true)
+        );
     }
 }
 
@@ -133,11 +144,10 @@ pub struct Services {
 /// Audio data itself never crosses this boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
-    AudioDenied,
+    AudioRevoked,
 }
 pub enum Command {
     RetryAudio,
-    RequestAudio,
     RevokeAudio,
     SetAudioMuted(bool),
 }

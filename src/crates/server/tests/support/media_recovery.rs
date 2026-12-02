@@ -111,20 +111,7 @@ async fn consent_and_connect(
     previous: Option<SessionId>,
     state: &watch::Receiver<Snapshot>,
 ) -> foldvia_core::peer::ConnectedPeer {
-    let offer = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            let pending = host.api().poll(&host.lease, 0).await.unwrap();
-            if let Some(offer) = pending.offers.into_iter().find(|offer| {
-                offer.controller.identity == expected
-                    && Some(offer.authorization.grant.session) != previous
-            }) {
-                break offer;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("controller did not request fresh authorization");
+    let offer = pending_offer(host, expected, previous).await;
     let id = offer.authorization.grant.session;
     assert_ne!(Some(id), previous);
     assert!(matches!(
@@ -165,6 +152,36 @@ async fn consent_and_connect(
         .decide(&host.lease, &offer, Some(approved))
         .await
         .unwrap();
+    connect_approved(host, &offer, approved).await
+}
+
+async fn pending_offer(
+    host: &Arc<PeerNode>,
+    expected: foldvia_protocol::DeviceId,
+    previous: Option<SessionId>,
+) -> SessionOffer {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let pending = host.api().poll(&host.lease, 0).await.unwrap();
+            if let Some(offer) = pending.offers.into_iter().find(|offer| {
+                offer.controller.identity == expected
+                    && Some(offer.authorization.grant.session) != previous
+            }) {
+                break offer;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("controller did not request fresh authorization")
+}
+
+async fn connect_approved(
+    host: &Arc<PeerNode>,
+    offer: &SessionOffer,
+    approved: Permissions,
+) -> foldvia_core::peer::ConnectedPeer {
+    let id = offer.authorization.grant.session;
     let mut punching = JoinSet::new();
     let mut attempted = false;
     let peer = tokio::time::timeout(Duration::from_secs(15), async {
@@ -207,19 +224,25 @@ async fn consent_and_connect(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires unlocked Windows desktop and hardware H.264; media faults and registration recovery"]
 async fn wgc_media_only_faults_reauthorize_and_restore_the_actual_controller() {
-    tokio::time::timeout(Duration::from_secs(100), run())
+    tokio::time::timeout(Duration::from_secs(100), run(false))
         .await
         .unwrap();
 }
 
-async fn run() {
-    let rendered = Rendered::default();
-    tracing::subscriber::set_global_default(
-        tracing_subscriber::registry().with(rendered.clone()).with(
-            tracing_subscriber::filter::filter_fn(|metadata| metadata.target() == "foldvia::video"),
-        ),
-    )
-    .unwrap();
+async fn run(audio: bool) {
+    static RENDERED: std::sync::OnceLock<Rendered> = std::sync::OnceLock::new();
+    let rendered = RENDERED
+        .get_or_init(|| {
+            let rendered = Rendered::default();
+            tracing::subscriber::set_global_default(
+                tracing_subscriber::registry().with(rendered.clone()).with(
+                    tracing_subscriber::filter::filter_fn(|m| m.target() == "foldvia::video"),
+                ),
+            )
+            .unwrap();
+            rendered
+        })
+        .clone();
     let source = fixture::SourceWindow::open();
     let mut server = AppState::new(
         Store::from_connection(rusqlite::Connection::open_in_memory().unwrap()).unwrap(),
@@ -317,6 +340,23 @@ async fn run() {
         }))
         .await
         .unwrap();
+    if audio {
+        audio_upgrade(
+            &host,
+            identity,
+            &controller,
+            &mut state,
+            &source,
+            &rendered,
+            &mut services,
+        )
+        .await;
+        controller.shutdown().await.unwrap();
+        host.shutdown();
+        services.shutdown().await;
+        std::fs::remove_dir_all(&root).unwrap();
+        return;
+    }
     let mut previous = None;
     let mut previous_outage: Option<Instant> = None;
     let mut reports = Vec::new();
@@ -602,4 +642,261 @@ async fn run() {
     .await
     .unwrap();
     println!("{report}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "actual controller authorization upgrade, WGC, hardware codec and WASAPI; launch owned audio_tone separately"]
+async fn active_audio_request_cancel_reject_approve_retry_and_revoke() {
+    let tone: u32 = std::env::var("REMOTELINK_AUDIO_TONE_PID")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_ne!(tone, std::process::id());
+    tokio::time::timeout(Duration::from_secs(90), run(true))
+        .await
+        .unwrap();
+}
+
+async fn audio_upgrade(
+    host: &Arc<PeerNode>,
+    identity: foldvia_protocol::DeviceId,
+    controller: &application::Controller,
+    state: &mut watch::Receiver<Snapshot>,
+    source: &fixture::SourceWindow,
+    rendered: &Rendered,
+    services: &mut JoinSet<()>,
+) {
+    let first = consent_and_connect(host, identity, None, state).await;
+    let id = first.session;
+    let HostedVideo {
+        peer: old_peer,
+        task: mut old_video,
+        updates: _old_updates,
+        commands: _old_commands,
+    } = hosted_video(first, source, services);
+    rendered.ready(id).await;
+    println!("audio authorization: initial desktop ready");
+    let logical = view(state, |s| s.sessions.iter().any(|v| v.session == id))
+        .await
+        .sessions[0]
+        .connection;
+    for cancel in [true, false] {
+        println!("audio authorization: request cancel={cancel}");
+        let before = rendered.latest(id).presented;
+        controller.submit(Command::RequestAudio(id)).await.unwrap();
+        let offer = pending_offer(host, identity, Some(id)).await;
+        assert!(offer.authorization.grant.permissions.audio);
+        assert!(
+            state
+                .borrow()
+                .sessions
+                .iter()
+                .any(|v| v.session == id && !v.audio)
+        );
+        if cancel {
+            controller
+                .submit(Command::CancelAudioRequest(id))
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(3), async {
+                loop {
+                    match host
+                        .api()
+                        .host_admission(&host.lease, offer.authorization.grant.session)
+                        .await
+                    {
+                        Ok(Admission::Pending) => {
+                            tokio::time::sleep(Duration::from_millis(20)).await
+                        }
+                        Ok(Admission::Expired)
+                        | Err(foldvia_core::service::ServiceError::Rejected(401)) => break,
+                        other => panic!("unexpected cancellation admission: {other:?}"),
+                    }
+                }
+            })
+            .await
+            .expect("cancellation did not revoke pending authority");
+        } else {
+            host.api().decide(&host.lease, &offer, None).await.unwrap();
+        }
+        let unchanged = view(state, |s| {
+            s.sessions
+                .iter()
+                .any(|v| v.session == id && !v.audio_requested)
+        })
+        .await;
+        assert_eq!(unchanged.sessions.len(), 1);
+        assert!(!unchanged.sessions[0].audio);
+        assert_eq!(unchanged.sessions[0].connection, logical);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert!(
+            rendered.latest(id).presented > before,
+            "declined audio must keep presenting video"
+        );
+        assert!(old_peer.connection.close_reason().is_none());
+    }
+    controller.submit(Command::RequestAudio(id)).await.unwrap();
+    println!("audio authorization: final request");
+    let offer = pending_offer(host, identity, Some(id)).await;
+    let approved = offer.authorization.grant.permissions;
+    assert!(approved.audio && approved.control && approved.files);
+    host.api()
+        .decide(&host.lease, &offer, Some(approved))
+        .await
+        .unwrap();
+    let replacement = connect_approved(host, &offer, approved).await;
+    println!("audio authorization: replacement transport connected");
+    let next_id = replacement.session;
+    assert_ne!(id, next_id);
+    let probe = audio_probe::Probe::start();
+    let HostedVideo {
+        peer,
+        task: mut video,
+        mut updates,
+        commands,
+    } = hosted_video(replacement, source, services);
+    let changed = view(state, |s| {
+        s.sessions.iter().any(|v| v.session == next_id && v.audio)
+    })
+    .await;
+    assert_eq!(changed.sessions.len(), 1);
+    assert_eq!(changed.sessions[0].connection, logical);
+    tokio::time::timeout(Duration::from_secs(5), &mut old_video)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    rendered.ready(next_id).await;
+    println!("audio authorization: replacement desktop ready");
+    let initial = next_audio_status(&mut updates, &mut video).await;
+    controller
+        .submit(Command::RetryAudio(next_id))
+        .await
+        .unwrap();
+    let retried = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let status = next_audio_status(&mut updates, &mut video).await;
+            if status.audio_generation > initial.audio_generation {
+                break status;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        initial.generation, retried.generation,
+        "audio retry must retain the desktop generation"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let audible = probe.finish();
+    assert!(
+        audible.signal_packets > 20 && audible.peak_997_amplitude > 0.001,
+        "{}",
+        serde_json::to_string(&audible).unwrap()
+    );
+    commands.send(video::Command::RevokeAudio).await.unwrap();
+    view(state, |s| {
+        s.sessions.iter().any(|v| v.session == next_id && !v.audio)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let silence = audio_probe::Probe::start();
+    controller
+        .submit(Command::RetryAudio(next_id))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let silence = silence.finish();
+    assert_eq!(
+        silence.signal_packets, 0,
+        "retry regained revoked audio authority"
+    );
+    assert!(peer.connection.close_reason().is_none());
+    assert_eq!(
+        rendered.latest(next_id).generation,
+        retried.generation as u64
+    );
+    controller
+        .submit(Command::Disconnect(logical))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), &mut video)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    println!(
+        "{}",
+        serde_json::json!({"scope":"actual controller actor; explicit owned-host consent; production WGC, hardware codec and WASAPI", "cancelled":true,"rejected_video_continues":true,"new_signed_audio_grant":true,"same_logical_connection":true,"retry_keeps_video_generation":true,"audible":audible,"revoked_output":silence})
+    );
+}
+
+struct HostedVideo {
+    peer: Arc<foldvia_core::peer::ConnectedPeer>,
+    task: tokio::task::JoinHandle<Result<video::VideoEnd, video::VideoError>>,
+    updates: mpsc::Receiver<VideoStatus>,
+    commands: mpsc::Sender<video::Command>,
+}
+fn hosted_video(
+    mut peer: foldvia_core::peer::ConnectedPeer,
+    source: &fixture::SourceWindow,
+    services: &mut JoinSet<()>,
+) -> HostedVideo {
+    let control = peer.take_control().unwrap();
+    let inbox = peer.take_media_receiver().unwrap();
+    let peer = Arc::new(peer);
+    let gate = Arc::new(BulkGate::quic_only());
+    let serving_peer = peer.clone();
+    let serving_gate = gate.clone();
+    services.spawn(async move {
+        let mut streams = JoinSet::new();
+        while let Ok(stream) = serving_peer.accept_stream(StreamPurpose::Files).await {
+            let gate = serving_gate.clone();
+            let permissions = serving_peer.permissions();
+            streams.spawn(async move {
+                let _ = FileService::default()
+                    .serve(stream, permissions, gate)
+                    .await;
+            });
+            while let Some(result) = streams.try_join_next() {
+                result.unwrap();
+            }
+        }
+        streams.shutdown().await;
+    });
+    let (status, updates) = mpsc::channel(64);
+    let (commands, receiver) = mpsc::channel(4);
+    let task = tokio::spawn(video::run(
+        peer.clone(),
+        control,
+        inbox,
+        video::Options {
+            source: Source::Window(WindowId::from_raw(source.raw).unwrap()),
+            ..Default::default()
+        },
+        gate,
+        status,
+        video::Runtime {
+            services: video::Services::default(),
+            commands: Some(receiver),
+            notices: None,
+        },
+    ));
+    HostedVideo {
+        peer,
+        task,
+        updates,
+        commands,
+    }
+}
+async fn next_audio_status(
+    updates: &mut mpsc::Receiver<VideoStatus>,
+    task: &mut tokio::task::JoinHandle<Result<video::VideoEnd, video::VideoError>>,
+) -> VideoStatus {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let status = tokio::select! { status = updates.recv() => status.unwrap(), result = &mut *task => panic!("audio host ended: {result:?}") };
+            if status.audio { return status; }
+        }
+    }).await.expect("authorized audio did not start")
 }

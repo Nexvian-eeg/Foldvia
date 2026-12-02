@@ -88,7 +88,9 @@ impl Drop for PendingAuthorization {
         {
             let api = self.api.clone();
             runtime.spawn(async move {
-                let _ = api.post_empty("session/finish", &credential).await;
+                if let Err(error) = api.post_empty("session/finish", &credential).await {
+                    tracing::debug!(%error, "pending authorization cleanup unavailable");
+                }
             });
         }
     }
@@ -269,6 +271,14 @@ impl Actor {
         {
             return;
         }
+        if session
+            .transfer
+            .as_ref()
+            .is_some_and(|transfer| transfer.active)
+        {
+            self.snapshot.status = "请在文件传输结束后请求声音授权。".into();
+            return;
+        }
         let dialer = if let Some(lan) = self.lan.clone() {
             Dialer::Lan(lan)
         } else if let (Some(node), Some(login)) = (self.node.clone(), self.login.credential()) {
@@ -295,7 +305,7 @@ impl Actor {
         let current = session.connection.clone();
         session.view.audio_requested = true;
         self.snapshot.status = "等待受控端批准含声音的新会话，当前画面继续。".into();
-        self.jobs.spawn(async move {
+        session.audio_request = Some(self.jobs.spawn(async move {
             let result = tokio::select! {
                 _ = current.closed() => Err("原会话已关闭。".into()),
                 result = dialer.connect(&next) => result.map_err(|error| error.message).and_then(|(peer, _)| {
@@ -307,8 +317,8 @@ impl Actor {
                     Ok(Outgoing { peer, intent: Arc::new(next) })
                 }),
             };
-            Event::AudioReplacement(id, result)
-        });
+            Event::AudioReplacement(id, tokio::task::id(), result)
+        }));
     }
 }
 impl Actor {

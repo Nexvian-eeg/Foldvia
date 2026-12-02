@@ -211,10 +211,7 @@ impl PeerNode {
             .await?;
         let _pending = PendingConnection(Some(connection.clone()));
         let exchange = async {
-            let (mut tx, mut rx) = connection
-                .open_bi()
-                .await
-                .map_err(|e| TransportError::Connection(e.to_string()))?;
+            let (mut tx, mut rx) = connection.open_bi().await.map_err(TransportError::from)?;
             let hello = self.profile.punch_hello(
                 &connection,
                 offer.authorization.clone(),

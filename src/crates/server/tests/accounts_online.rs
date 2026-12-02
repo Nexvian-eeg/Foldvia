@@ -18,13 +18,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct PrivateServer(Child);
+struct PrivateServer {
+    child: Child,
+    executable: PathBuf,
+}
 impl Drop for PrivateServer {
     fn drop(&mut self) {
-        if self.0.try_wait().is_ok_and(|status| status.is_none()) {
-            let _ = self.0.kill();
+        if self.child.try_wait().is_ok_and(|status| status.is_none()) {
+            let _ = self.child.kill();
         }
-        let _ = self.0.wait();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.executable);
     }
 }
 
@@ -40,7 +44,13 @@ impl PrivateServer {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_foldvia-server"));
+        // A long-running fixture must not lock Cargo's build output on Windows.
+        // Use the exact built binary in its owned directory, without rebuilding
+        // or changing the server's runtime behavior.
+        let built = Path::new(env!("CARGO_BIN_EXE_foldvia-server"));
+        let executable = root.join(built.file_name().unwrap());
+        std::fs::copy(built, &executable).unwrap();
+        let mut command = std::process::Command::new(&executable);
         command
             .env("FOLDVIA_BIND", address.to_string())
             .env("FOLDVIA_QUIC_BIND", "127.0.0.1:0")
@@ -66,12 +76,15 @@ impl PrivateServer {
             use std::os::windows::process::CommandExt;
             command.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
         }
-        let mut child = Self(command.spawn().unwrap());
+        let mut child = Self {
+            child: command.spawn().unwrap(),
+            executable,
+        };
         let endpoint = ServerEndpoint::parse(&format!("http://{address}")).unwrap();
         let api = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 assert!(
-                    child.0.try_wait().unwrap().is_none(),
+                    child.child.try_wait().unwrap().is_none(),
                     "private capacity server stopped"
                 );
                 match ServiceClient::connect(endpoint.clone(), None).await {
@@ -334,7 +347,7 @@ async fn two_thousand_authenticated_accounts_remain_online() {
                 assert_eq!(state.online_devices().unwrap(), 2000);
             }
             if let Some(child) = &mut child {
-                assert!(child.0.try_wait().unwrap().is_none());
+                assert!(child.child.try_wait().unwrap().is_none());
             }
             assert_eq!(failures.load(Ordering::Relaxed), 0);
             assert_eq!(observer_failures.load(Ordering::Relaxed), 0);

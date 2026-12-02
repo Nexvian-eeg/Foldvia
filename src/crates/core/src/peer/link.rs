@@ -185,7 +185,7 @@ impl LocalEndpoint {
         let connecting = self
             .endpoint
             .connect_with(config, remote, "remotelink")
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+            .map_err(TransportError::from)?;
         tokio::time::timeout(Duration::from_secs(3), connecting)
             .await
             .map_err(|_| PeerError::Unreachable)?

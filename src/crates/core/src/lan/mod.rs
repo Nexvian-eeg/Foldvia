@@ -229,10 +229,7 @@ impl LanNode {
         pin: Zeroizing<String>,
         permissions: Permissions,
     ) -> Result<ConnectedPeer, PeerError> {
-        let (mut tx, mut rx) = connection
-            .open_bi()
-            .await
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+        let (mut tx, mut rx) = connection.open_bi().await.map_err(TransportError::from)?;
         let (state, request) = pake::client_start(pin.as_bytes())?;
         let start = Start {
             peer: self.io.descriptor.clone(),
@@ -315,7 +312,7 @@ impl LanNode {
         let connection = tokio::time::timeout(Duration::from_secs(3), incoming)
             .await
             .map_err(|_| PeerError::Deadline)?
-            .map_err(|e| TransportError::Connection(e.to_string()))?;
+            .map_err(TransportError::from)?;
         let pending = PendingConnection(Some(connection.clone()));
         let peer = self.host(connection).await?;
         pending.commit();
@@ -343,10 +340,7 @@ impl LanNode {
             attempts.push_back((Instant::now(), attempt));
         }
         let handshake = async {
-            let (mut tx, mut rx) = connection
-                .accept_bi()
-                .await
-                .map_err(|e| TransportError::Connection(e.to_string()))?;
+            let (mut tx, mut rx) = connection.accept_bi().await.map_err(TransportError::from)?;
             let start: Start = transport::read_control(&mut rx).await?;
             if start.number != self.number
                 || start.peer.identity == self.io.descriptor.identity
