@@ -141,6 +141,9 @@ impl LocalTermination {
         }
         connection.close_reason().is_none() || self.interrupted(connection)
     }
+    fn refreshing_registration(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire) == LocalEnd::Registration as u8
+    }
     fn interrupted(&self, connection: &quinn::Connection) -> bool {
         let reason = self.0.load(std::sync::atomic::Ordering::Acquire);
         if reason == LocalEnd::Authorization as u8 {
@@ -527,6 +530,7 @@ impl PeerNode {
         let role = peer.role();
         let permissions = peer.permissions();
         let termination = peer.termination.clone();
+        let carrier_drained = peer.migration.as_ref().map(|m| m.paths.completion());
         let api = self.api.clone();
         let lease = self.lease.clone();
         tokio::spawn(async move {
@@ -594,6 +598,16 @@ impl PeerNode {
                 }
                 break;
             }
+            // During local registration refresh let the authenticated carrier
+            // shutdown reach the peer before clearing its server admission.
+            // Otherwise the same refresh can be mistaken for a revocation.
+            if termination.refreshing_registration()
+                && let Some(mut finished) = carrier_drained
+            {
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(1), finished.wait_for(|done| *done))
+                        .await;
+            }
             // This connection owns the monitor's lifetime. Peer drop closes it;
             // keep the task alive for the bounded revocation request so closed
             // sessions cannot retain a host's server quota for 24 hours.
@@ -643,7 +657,7 @@ impl ConnectedPeer {
             );
         }
     }
-    pub(crate) fn network_interrupted(&self) -> bool {
+    pub fn network_interrupted(&self) -> bool {
         self.termination.interrupted(&self.connection)
     }
     pub(crate) fn interruption(&self) -> Option<Interruption> {

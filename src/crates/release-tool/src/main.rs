@@ -48,6 +48,18 @@ fn run(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             let key = args.get(4).ok_or("verify needs a public key")?;
             verify(Path::new(file), Path::new(sig), version, key)
         }
+        "verify-release" => {
+            let file = args.get(1).ok_or("verify-release needs a file path")?;
+            let sig = args.get(2).ok_or("verify-release needs a signature path")?;
+            let version = args
+                .get(3)
+                .ok_or("verify-release needs a release version")?;
+            let digest = file_digest(Path::new(file))?;
+            let signature = fs::read(sig)?;
+            foldvia_core::update::verify_release_digest(version, &digest, &signature)?;
+            println!("installer signature matches the updater trust roots");
+            Ok(())
+        }
         "--help" | "-h" | "help" => {
             println!("{}", usage());
             Ok(())

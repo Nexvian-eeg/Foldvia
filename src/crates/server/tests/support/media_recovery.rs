@@ -154,7 +154,13 @@ async fn consent_and_connect(
         files: true,
         ..Default::default()
     };
-    assert_eq!(offer.authorization.grant.permissions, approved);
+    assert_eq!(
+        offer.authorization.grant.permissions,
+        Permissions {
+            audio: previous.is_none(),
+            ..approved
+        }
+    );
     host.api()
         .decide(&host.lease, &offer, Some(approved))
         .await
@@ -444,14 +450,12 @@ async fn run() {
                 .unwrap();
             assert!(
                 matches!(result, Ok(video::VideoEnd::ConnectionClosed)),
-                "registration refresh must close old media cleanly: {result:?}"
+                "registration refresh must close old media cleanly: {result:?}; connection={:?}",
+                peer.connection.close_reason()
             );
             assert!(
-                peer.connection
-                    .close_reason()
-                    .as_ref()
-                    .is_some_and(foldvia_transport::network_interruption),
-                "registration close reason was lost: {:?}",
+                peer.network_interrupted(),
+                "registration close must allow recovery: {:?}",
                 peer.connection.close_reason()
             );
             let registered = view(&mut state, |s| s.online && !s.busy && s.account.is_some()).await;
@@ -465,7 +469,9 @@ async fn run() {
         } else if let Fault::Media(mask) = fault {
             wan.native_fault.dropped.store(0, Ordering::Relaxed);
             wan.native_fault.feedback_passed.store(0, Ordering::Relaxed);
-            *wan.native_fault.blocked.lock().unwrap() = Some((id, mask));
+            assert_eq!(peer.route(), Route::Relay);
+            let carrier = peer.media().unwrap().carrier_id();
+            *wan.native_fault.blocked.lock().unwrap() = Some((carrier, mask));
             let outage = Instant::now();
             previous_outage = Some(outage);
             let local = root.join(format!("reliable-proof-{cycle}.bin"));
@@ -512,6 +518,10 @@ async fn run() {
             let result = tokio::time::timeout(Duration::from_secs(8), &mut video).await;
             let dropped = wan.native_fault.dropped.load(Ordering::Relaxed);
             let feedback = wan.native_fault.feedback_passed.load(Ordering::Relaxed);
+            assert!(
+                dropped > 0,
+                "fixture did not affect the active media carrier"
+            );
             println!(
                 "native fault cycle {cycle}: dropped={dropped}, feedback_passed={feedback}, reliable_file_ms={reliable_ms:.3}, result={result:?}, connection={:?}, controller_status={}, rendered={}",
                 peer.connection.close_reason(),
@@ -526,12 +536,13 @@ async fn run() {
                 matches!(error, video::VideoError::Unavailable(_)),
                 "{error}"
             );
-            assert!(dropped > 0);
             if cycle == 0 {
                 assert!(
                     feedback >= 10,
                     "feedback must keep flowing while video is lost"
                 );
+            } else {
+                assert_eq!(feedback, 0, "the feedback fault must block feedback");
             }
             assert!(matches!(
                 peer.connection.close_reason(),

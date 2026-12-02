@@ -167,6 +167,7 @@ pub struct VideoPresenter {
     config: VideoConfig,
     permit: bool,
     frame: u32,
+    decoded: u64,
     // Release native GPU resources before destroying the HWND/DPI context.
     window: NativeWindow,
 }
@@ -238,6 +239,7 @@ impl VideoPresenter {
             config,
             permit: false,
             frame: 0,
+            decoded: 0,
         })
     }
     pub fn events(&mut self) -> Result<ViewState, VideoError> {
@@ -368,6 +370,7 @@ impl VideoPresenter {
                 }
             }
             if let Some(frame) = self.decoder.receive()? {
+                self.decoded += 1;
                 let target = match &self.target {
                     Some(t) => t.clone(),
                     None => {
@@ -401,6 +404,9 @@ impl VideoPresenter {
             return Ok(Some(timestamp));
         }
         Ok(None)
+    }
+    pub fn decoded_frames(&self) -> u64 {
+        self.decoded
     }
 }
 #[cfg(test)]

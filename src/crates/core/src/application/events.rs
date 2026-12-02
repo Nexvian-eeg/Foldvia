@@ -87,6 +87,17 @@ impl Actor {
                     };
                 }
             }
+            Event::ClipboardUnavailable(id, reason) => {
+                if let Some(session) = self.sessions.get_mut(&id) {
+                    session.clipboard = None;
+                    session.pending_clipboard = None;
+                    session.view.clipboard = false;
+                    session.view.clipboard_sending = false;
+                    session.view.clipboard_bytes = 0;
+                    session.view.clipboard_id = 0;
+                    self.snapshot.status = format!("此会话的剪贴板已断开：{reason}");
+                }
+            }
             Event::ClipboardCopied(id, transfer, text, result) => match result {
                 Ok(()) => self.snapshot.status = "已把确认的远程文本写入本机剪贴板。".into(),
                 Err(e) => {
@@ -159,16 +170,11 @@ impl Actor {
                         self.pending
                             .retain(|_, o| o.authorization.grant.expires_at > unix_time());
                         if let Some(node) = self.node.clone() {
-                            let current = queue
-                                .paths
-                                .iter()
-                                .map(|r| (r.offer.authorization.grant.session, r.route))
-                                .collect::<HashSet<_>>();
-                            self.routing.retain(|r| current.contains(r));
+                            self.routing.retain(|_, expires| *expires > unix_time());
                             for request in queue.paths {
                                 let id = request.offer.authorization.grant.session;
                                 if self.settings.block_incoming
-                                    || self.routing.contains(&(id, request.route))
+                                    || self.routing.contains_key(&(id, request.route))
                                 {
                                     continue;
                                 }
@@ -184,7 +190,8 @@ impl Actor {
                                 {
                                     continue;
                                 }
-                                self.routing.insert((id, request.route));
+                                self.routing
+                                    .insert((id, request.route), grant.grant().expires_at);
                                 let route = request.route;
                                 let node = node.clone();
                                 self.jobs.spawn(async move {
@@ -272,16 +279,24 @@ impl Actor {
                                     });
                                     continue;
                                 }
-                                let auto = matches!(
-                                    requires_confirmation(
-                                        &self.settings,
-                                        verified.grant().same_account_bound
-                                    ),
-                                    Ok(false)
-                                );
+                                let auto = verified.grant().permissions.control
+                                    && matches!(
+                                        requires_confirmation(
+                                            &self.settings,
+                                            verified.grant().same_account_bound
+                                        ),
+                                        Ok(false)
+                                    );
                                 self.pending.insert(id, offer);
                                 if auto {
-                                    self.decide(id, true, false);
+                                    self.decide(
+                                        id,
+                                        true,
+                                        Some(Permissions {
+                                            control: true,
+                                            ..Permissions::default()
+                                        }),
+                                    );
                                 }
                             }
                         }
@@ -361,6 +376,34 @@ impl Actor {
                 match result {
                     Ok(Outgoing { peer, intent }) => self.session(peer, Some(intent)),
                     Err(e) => self.snapshot.status = format!("连接失败：{e}"),
+                }
+            }
+            Event::AudioReplacement(id, result) => {
+                let Some(session) = self.sessions.get_mut(&id) else {
+                    return;
+                };
+                session.view.audio_requested = false;
+                if session.connection.close_reason().is_some() {
+                    return;
+                }
+                match result {
+                    Ok(Outgoing { peer, intent }) => {
+                        if session
+                            .transfer
+                            .as_ref()
+                            .is_some_and(|transfer| transfer.active)
+                        {
+                            self.snapshot.status =
+                                "当前文件仍在传输。请在传输结束后重新申请声音。".into();
+                            return;
+                        }
+                        if let Some(old) = self.sessions.remove(&id) {
+                            old.abort.abort();
+                        }
+                        self.session(peer, Some(intent));
+                        self.snapshot.status = "含声音的会话已获授权，正在切换画面。".into();
+                    }
+                    Err(error) => self.snapshot.status = format!("声音授权未生效：{error}"),
                 }
             }
             Event::Restored(id, result) => {
@@ -487,13 +530,11 @@ impl Actor {
                 }
             }
             Event::Ended(id, message, interruption) => {
-                let session = self.sessions.remove(&id);
-                self.resolve_audio_request(id);
-                self.project_audio_requests();
+                let Some(session) = self.sessions.remove(&id) else {
+                    return;
+                };
                 self.snapshot.status = message;
-                if interruption.is_some()
-                    && let Some(session) = session
-                {
+                if interruption.is_some() {
                     self.recover(id, session);
                     if matches!(interruption, Some(crate::peer::Interruption::Registration)) {
                         self.refresh_registration();
@@ -559,27 +600,8 @@ impl Actor {
                 let Some(session) = self.sessions.get_mut(&id) else {
                     return;
                 };
-                let device = session.view.device.clone();
                 let incoming = session.view.incoming;
-                let desktop = session.view.desktop;
                 match notice {
-                    crate::video::Notice::AudioRequest => {
-                        if incoming && desktop && !session.view.audio {
-                            self.queue_audio_request(AudioRequestView {
-                                session: id,
-                                title: format!("{device} 请求接收本机系统声音"),
-                            });
-                            self.project_audio_requests();
-                            self.snapshot.status =
-                                format!("{device} 请求接收本机系统声音，等待确认。");
-                        }
-                    }
-                    crate::video::Notice::AudioGranted => {
-                        session.view.audio = true;
-                        session.view.audio_requested = false;
-                        session.view.audio_muted = false;
-                        self.snapshot.status = "对方已允许接收系统声音。".into();
-                    }
                     crate::video::Notice::AudioDenied => {
                         // The media runtime already stopped the stream: the view
                         // must follow, otherwise the UI keeps showing an active
@@ -587,8 +609,9 @@ impl Actor {
                         session.view.audio_requested = false;
                         session.view.audio = false;
                         session.view.audio_muted = false;
-                        self.resolve_audio_request(id);
-                        self.project_audio_requests();
+                        if let Some(intent) = &session.intent {
+                            session.intent = Some(Arc::new(intent.without_audio()));
+                        }
                         self.snapshot.status = if incoming {
                             "已停止向对方发送系统声音。".into()
                         } else {

@@ -68,6 +68,8 @@ impl Proxy {
         let (done, completed) = watch::channel(false);
         let endpoint = self.endpoint.clone();
         let worker = tokio::spawn(async move {
+            // Keep the consumer open until termination has been classified.
+            // Otherwise the end of the data channel can win the close race.
             if let Err(error) = run(
                 self,
                 link.clone(),
@@ -77,14 +79,15 @@ impl Proxy {
                     state,
                     fallback: requests,
                     shutdown,
-                    on_close,
+                    on_close: on_close.clone(),
                 },
-                tx,
+                tx.clone(),
                 permissions,
             )
             .await
             {
                 tracing::debug!(%error,"authorized UDP carrier ended");
+                on_close(true);
                 endpoint.close(
                     foldvia_protocol::NETWORK_UNAVAILABLE_CLOSE_CODE.into(),
                     b"authorized paths ended",

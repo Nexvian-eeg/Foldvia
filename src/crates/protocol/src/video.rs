@@ -131,6 +131,7 @@ pub enum VideoControl {
     AudioReady {
         generation: u32,
     },
+    /// Withdraw audio permission. Desktop pause is handled at both endpoints.
     AudioStop {
         generation: u32,
     },

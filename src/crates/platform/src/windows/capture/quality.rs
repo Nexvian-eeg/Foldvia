@@ -163,13 +163,18 @@ fn actual_wgc_color_bar_quality() {
     let mut squared = 0f64;
     let mut absolute = 0u64;
     let mut count = 0u64;
+    let mut ssim_total = 0.0;
+    let mut windows = 0;
+    let scaled_reference = |x: u32, y: u32| {
+        let sx = x as u64 * source.width as u64 / config.width as u64;
+        let sy = y as u64 * source.height as u64 / config.height as u64;
+        reference[(sy * source.width as u64 + sx) as usize]
+    };
     // Exclude non-client chrome and compare scaled SDR content. Vertical bars
     // avoid confusing chroma loss with an odd-height resize offset.
     for y in 64..config.height - 64 {
         for x in 64..config.width - 64 {
-            let sx = x as u64 * source.width as u64 / config.width as u64;
-            let sy = y as u64 * source.height as u64 / config.height as u64;
-            let expected = reference[(sy * source.width as u64 + sx) as usize];
+            let expected = scaled_reference(x, y);
             let actual = decoded[(y * config.width + x) as usize];
             for c in 0..3 {
                 let error = actual[c] as i32 - expected[c] as i32;
@@ -179,10 +184,41 @@ fn actual_wgc_color_bar_quality() {
             }
         }
     }
+    // Local luma SSIM with non-overlapping box windows over the same SDR ROI.
+    let luma = |bgra: [u8; 4]| {
+        0.0722 * f64::from(bgra[0]) + 0.7152 * f64::from(bgra[1]) + 0.2126 * f64::from(bgra[2])
+    };
+    let c1 = (255.0_f64 * 0.01).powi(2);
+    let c2 = (255.0_f64 * 0.03).powi(2);
+    for top in (64..=config.height - 72).step_by(8) {
+        for left in (64..=config.width - 72).step_by(8) {
+            let mut moments = [0.0; 5];
+            for y in top..top + 8 {
+                for x in left..left + 8 {
+                    let expected = luma(scaled_reference(x, y));
+                    let actual = luma(decoded[(y * config.width + x) as usize]);
+                    for (sum, value) in moments.iter_mut().zip([
+                        expected,
+                        actual,
+                        expected * expected,
+                        actual * actual,
+                        expected * actual,
+                    ]) {
+                        *sum += value;
+                    }
+                }
+            }
+            let [a, b, aa, bb, ab] = moments.map(|sum| sum / 64.0);
+            ssim_total += (2.0 * a * b + c1) * (2.0 * (ab - a * b) + c2)
+                / ((a * a + b * b + c1) * (aa - a * a + bb - b * b + c2));
+            windows += 1;
+        }
+    }
     let mae = absolute as f64 / count as f64;
     let psnr = 10.0 * (255.0 * 255.0 / (squared / count as f64)).log10();
     let report = serde_json::json!({"scope":"own native GPU window SDR color bars captured by WGC and compared with hardware H.264 GPU decode; fixture-only readback; no desktop pixels, network or display",
         "source_size":[source.width,source.height],"encoded_size":[config.width,config.height],"sampled_rgb_components":count,"rgb_psnr_db":psnr,"rgb_mean_absolute_error":mae,
+        "ssim_luma_8x8_box":ssim_total / f64::from(windows),"ssim_windows":windows,
         "native_surface_size":[surface.Width,surface.Height],"padded_content_rect_verified":true,
         "encoded_bytes":packet.data.len(),"target_bitrate":config.bitrate,"gpu_input_copies":encoder.gpu_copy_count(),"psnr_gate_db":32,"mae_gate":6});
     let root =

@@ -278,6 +278,12 @@ pub struct MediaLink {
     route: Arc<Route>,
 }
 impl MediaLink {
+    /// Identifies this native UDP carrier. Adaptive sessions can replace the
+    /// original carrier while retaining their application session ID.
+    pub fn carrier_id(&self) -> SessionId {
+        self.route.session
+    }
+
     pub(crate) fn allow_paths(&self, candidates: &[SocketAddr]) -> Result<(), TransportError> {
         if candidates.len() > 16 {
             return Err(TransportError::State);

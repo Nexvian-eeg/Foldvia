@@ -133,15 +133,11 @@ pub struct Services {
 /// Audio data itself never crosses this boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
-    AudioRequest,
-    AudioGranted,
     AudioDenied,
 }
 pub enum Command {
     RetryAudio,
     RequestAudio,
-    AllowAudio,
-    DenyAudio,
     RevokeAudio,
     SetAudioMuted(bool),
 }
@@ -217,6 +213,16 @@ pub struct VideoStatus {
     pub fps: u32,
     pub bitrate: u32,
     pub presented: u64,
+    pub decoded_frames: u64,
+    /// Runtime start to first successful DXGI submission.
+    pub first_present_us: Option<u64>,
+    pub present_interval_count: usize,
+    pub present_interval_p95_us: Option<u32>,
+    pub present_interval_p99_us: Option<u32>,
+    /// Received, delivered, replaced, cumulative in the active WGC capture.
+    pub capture_counts: Option<[u64; 3]>,
+    pub encoded_video_bytes: u64,
+    pub sent_video_and_fec_wire_bytes: u64,
     pub scheduled_frames: u64,
     pub deadline_drops: u64,
     pub encoded_frames: u64,
@@ -226,6 +232,7 @@ pub struct VideoStatus {
     pub capture_encode_p95_us: u32,
     pub decode_present_p95_us: u32,
     pub media_budget_bytes_per_second: u64,
+    pub bulk_budget_bytes_per_second: u64,
     pub udp_overruns: u64,
     pub path_send_failures: u64,
     pub receive_capacity_drops: u64,

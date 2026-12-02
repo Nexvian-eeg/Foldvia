@@ -13,7 +13,7 @@ ALLOWED = {
     "core": {"protocol", "transport", "media", "platform"},
     "server": {"protocol", "transport"},
     "client": {"protocol", "platform", "core"},
-    "release-tool": set(),
+    "release-tool": {"core"},
 }
 # The UI submits intents to core and must not grow a second network client.
 UI_NETWORK = re.compile(

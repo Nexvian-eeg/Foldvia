@@ -21,7 +21,8 @@ param(
     [string]$Exe = "target/release/foldvia-client.exe",
     [string]$Out = ".tmp/ui-smoke",
     [switch]$Keep,
-    [int]$StartupSeconds = 4
+    [int]$StartupSeconds = 4,
+    [switch]$DamagedProfile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,9 +43,8 @@ if (-not (Test-Path $Exe)) {
 $Exe = (Resolve-Path $Exe).Path
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
-$profileDir = Join-Path $Out 'profile'
-Remove-Item -Recurse -Force $profileDir -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $profileDir | Out-Null
+$profileDir = Join-Path $Out ('profile-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory $profileDir | Out-Null
 
 # Logical coordinates of the fixed shell (sidebar 240px, page padding 24px).
 # The assertions below fail loudly when the layout moves, which is the point.
@@ -54,21 +54,35 @@ $Layout = @{
     NavSettings         = @(140, 274)
     SettingAllowControl = @(982, 221)
 }
+$SettingTabs = @(
+    @('display', 373), @('network', 473), @('account', 582), @('about', 691)
+)
 
-$settings = '{"lan_only":false,"selected":"https://remote.networkcore.top","saved_servers":[],"block_incoming":false,"bound_without_confirmation":false,"request_clipboard":false,"allow_audio":true,"update_source":"auto","check_updates_on_start":false}'
+$settings = '{"lan_only":false,"selected":"http://127.0.0.1:1","saved_servers":[],"block_incoming":false,"bound_without_confirmation":false,"request_clipboard":false,"allow_audio":true,"update_source":"auto","check_updates_on_start":false}'
+if ($DamagedProfile) { $settings = '{"lan_only":' }
 $settingsPath = Join-Path $profileDir 'settings.json'
 [IO.File]::WriteAllText($settingsPath, $settings, (New-Object System.Text.UTF8Encoding($false)))
 
-Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+$drawingReferences = @([System.Drawing.Bitmap].Assembly.Location, [System.Drawing.Rectangle].Assembly.Location) | Select-Object -Unique
+if ($PSVersionTable.PSEdition -eq 'Core') {
+    $framework = Split-Path -Parent ([System.Drawing.Bitmap].Assembly.Location)
+    $drawingReferences = @($drawingReferences) + @('System.Threading.Thread') + @(
+        Get-ChildItem -LiteralPath $framework -Filter 'System.Private.Windows.*.dll' |
+            Select-Object -ExpandProperty FullName
+    )
+}
+Add-Type -ReferencedAssemblies $drawingReferences -TypeDefinition @'
 using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
 public static class UiSmoke {
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
   [DllImport("user32.dll", EntryPoint="GetWindowThreadProcessId")] public static extern uint Pid(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
@@ -77,6 +91,7 @@ public static class UiSmoke {
   public static void Init(){ SetProcessDpiAwarenessContext((IntPtr)(-4)); }
   public static double Scale(IntPtr h){ return GetDpiForWindow(h)/96.0; }
   public static string Size(IntPtr h){ RECT r; GetWindowRect(h,out r); return (r.Right-r.Left) + "x" + (r.Bottom-r.Top); }
+  public static string Title(IntPtr h){ var s=new System.Text.StringBuilder(256); GetWindowText(h,s,256); return s.ToString(); }
   public static void Cap(IntPtr h, string p){
     RECT r; GetWindowRect(h,out r);
     using(var b=new Bitmap(r.Right-r.Left,r.Bottom-r.Top,PixelFormat.Format32bppArgb))
@@ -94,6 +109,18 @@ public static class UiSmoke {
     System.Threading.Thread.Sleep(60);
     SendMessage(h, 0x0202, IntPtr.Zero, lp);          // WM_LBUTTONUP
     System.Threading.Thread.Sleep(600);
+  }
+  public static void ClickRecovery(IntPtr h){
+    RECT r;
+    if (!GetClientRect(h, out r)) throw new InvalidOperationException("Recovery window client area unavailable");
+    double scale = Scale(h);
+    Click(h, r.Right / scale - 80, r.Bottom / scale - 32);
+  }
+  public static void Key(IntPtr h, uint key){
+    int scan = (int)MapVirtualKey(key, 0) << 16;
+    SendMessage(h, 0x0100, (IntPtr)key, (IntPtr)(scan | 1));
+    SendMessage(h, 0x0101, (IntPtr)key, (IntPtr)(scan | unchecked((int)0xc0000001)));
+    System.Threading.Thread.Sleep(500);
   }
   public static IntPtr Find(uint pid){
     IntPtr found = IntPtr.Zero;
@@ -124,12 +151,12 @@ function Shot([string]$name) {
 }
 # Hash of a small, stable region (page title). Detects page changes without
 # depending on toasts or animation frames.
-function TitleHash([string]$path) {
+function RegionHash([string]$path, [int]$left, [int]$top, [int]$right, [int]$bottom) {
     $bmp = [System.Drawing.Bitmap]::FromFile($path)
     try {
         $sum = [long]17
-        for ($y = 60; $y -lt 130; $y += 2) {
-            for ($x = 380; $x -lt 700; $x += 2) {
+        for ($y = $top; $y -lt $bottom; $y += 2) {
+            for ($x = $left; $x -lt $right; $x += 2) {
                 if ($x -lt $bmp.Width -and $y -lt $bmp.Height) {
                     $sum = ($sum * 31 + $bmp.GetPixel($x, $y).ToArgb()) -band 0x7FFFFFFF
                 }
@@ -137,6 +164,11 @@ function TitleHash([string]$path) {
         }
         return $sum
     } finally { $bmp.Dispose() }
+}
+function TitleHash([string]$path) { RegionHash $path 380 60 700 130 }
+function SettingsHeadingHash([string]$path) {
+    $scale = [UiSmoke]::Scale($script:window)
+    RegionHash $path ([int](285 * $scale)) ([int](174 * $scale)) ([int](560 * $scale)) ([int](203 * $scale))
 }
 function ClickLogical([double]$x, [double]$y) { [UiSmoke]::Click($script:window, $x, $y) }
 
@@ -155,6 +187,37 @@ try {
     }
     if ($script:window -eq [IntPtr]::Zero) { throw 'main window was never created' }
     Ok "window created ($([UiSmoke]::Size($script:window)))"
+    if ($DamagedProfile) {
+        $recoveryTitle = -join ([char[]]@(0x914d, 0x7f6e, 0x6062, 0x590d))
+        if (-not ([UiSmoke]::Title($script:window).Contains($recoveryTitle))) {
+            throw 'invalid settings did not open the recovery window'
+        }
+        if ([IO.File]::ReadAllText($settingsPath) -ne $settings) { throw 'startup altered the damaged file' }
+        Start-Sleep -Seconds $StartupSeconds
+        Shot '00-recovery' | Out-Null
+        [UiSmoke]::ClickRecovery($script:window)
+        for ($i = 0; $i -lt 80; $i++) {
+            Start-Sleep -Milliseconds 250
+            $client.Refresh()
+            if ($client.HasExited) { throw "client exited after the recovery action" }
+            $script:window = [UiSmoke]::Find([uint32]$client.Id)
+            if ($script:window -ne [IntPtr]::Zero -and -not ([UiSmoke]::Title($script:window).Contains($recoveryTitle))) { break }
+        }
+        if ($script:window -eq [IntPtr]::Zero -or ([UiSmoke]::Title($script:window).Contains($recoveryTitle))) {
+            if ($script:window -ne [IntPtr]::Zero) { Shot '00-recovery-after-action' | Out-Null }
+            $backups = @(Get-ChildItem -LiteralPath $profileDir -Filter 'settings.damaged-*.json')
+            throw "the main window did not follow recovery ($($backups.Count) backups)"
+        }
+        $copies = @(Get-ChildItem -LiteralPath $profileDir -Filter 'settings.damaged-*.json')
+        if ($copies.Count -ne 1 -or [IO.File]::ReadAllText($copies[0].FullName) -ne $settings) {
+            throw 'recovery did not preserve the damaged settings'
+        }
+        $recovered = Get-Content $settingsPath -Raw | ConvertFrom-Json
+        if (-not $recovered.lan_only -or -not $recovered.block_incoming -or $recovered.allow_audio) {
+            throw 'recovery did not retain safe network defaults'
+        }
+        Ok 'damaged settings backed up and recovered'
+    }
     Start-Sleep -Seconds $StartupSeconds
 
     $homeShot = Shot '01-home'
@@ -179,6 +242,7 @@ try {
 
     # A real switch must persist through the core to settings.json.
     $before = (Get-Content $settingsPath -Raw | ConvertFrom-Json).block_incoming
+    if (-not $DamagedProfile) {
     ClickLogical $Layout.SettingAllowControl[0] $Layout.SettingAllowControl[1]
     Start-Sleep -Seconds 2
     $after = $null
@@ -195,8 +259,28 @@ try {
         if ($restored -ne $before) { Fail "switch did not toggle back (expected $before, got $restored)" }
         else { Ok 'switch toggled back' }
     }
+    }
 
-    Shot '05-final' | Out-Null
+    $headings = @{}
+    $headings[(SettingsHeadingHash (Shot '05-settings-general'))] = 'general'
+    foreach ($tab in $SettingTabs) {
+        ClickLogical $tab[1] 127
+        $hash = SettingsHeadingHash (Shot "06-settings-$($tab[0])")
+        if ($headings.ContainsKey($hash)) {
+            Fail "settings '$($tab[0])' shows the same panel as '$($headings[$hash])'"
+        } else {
+            $headings[$hash] = $tab[0]
+            Ok "opened settings panel '$($tab[0])'"
+        }
+    }
+    # Focus General by pointer, then reach and activate the adjacent tab with keys.
+    ClickLogical 293 127
+    [UiSmoke]::Key($script:window, 0x09)
+    [UiSmoke]::Key($script:window, 0x0D)
+    $keyboardHash = SettingsHeadingHash (Shot '06-settings-keyboard')
+    if ($headings[$keyboardHash] -ne 'display') { Fail 'Tab and Enter did not activate the display panel' }
+    else { Ok 'Tab and Enter activate the display panel' }
+    Shot '07-final' | Out-Null
     $client.Refresh()
     if ($client.HasExited) { Fail "client exited during the run (code $($client.ExitCode))" }
 } catch {
@@ -213,7 +297,11 @@ if ($stderrText -and $stderrText.Trim().Length -gt 0) {
 } else {
     Ok 'no stderr output'
 }
-if (-not $Keep) { Remove-Item -Recurse -Force $profileDir -ErrorAction SilentlyContinue }
+if (-not $Keep) {
+    $resolvedProfile = (Resolve-Path -LiteralPath $profileDir).Path
+    if ((Split-Path -Parent $resolvedProfile) -ne $Out) { throw 'unexpected fixture profile path' }
+    Remove-Item -LiteralPath $resolvedProfile -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Output "screenshots: $Out"
 if ($script:failures.Count -gt 0) {

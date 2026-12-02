@@ -116,6 +116,66 @@ fn send(ui: &slint::Weak<MainWindow>, controller: &Controller, command: Command)
         ui.set_status_text(e.to_string().into());
     }
 }
+
+fn recover_settings(
+    path: &std::path::Path,
+    detail: String,
+) -> Result<Option<Settings>, slint::PlatformError> {
+    let window = SettingsRecovery::new()?;
+    window.set_detail(format!("{}\n{detail}", path.display()).into());
+    let restored = Rc::new(RefCell::new(None));
+    let result = restored.clone();
+    let path = path.to_owned();
+    let weak = window.as_weak();
+    window.on_restore(move || {
+        let Some(window) = weak.upgrade() else { return };
+        let settings = Settings {
+            block_incoming: true,
+            lan_only: true,
+            bound_without_confirmation: false,
+            allow_audio: false,
+            check_updates_on_start: false,
+            ..Settings::default()
+        };
+        let attempt = (|| -> Result<_, Box<dyn std::error::Error>> {
+            use std::io::Write;
+            let suffix = hex::encode(foldvia_core::application::ConnectionId::new().0);
+            let backup = path.with_extension(format!("damaged-{suffix}.json"));
+            {
+                let mut original = std::fs::File::open(&path)?;
+                let mut copy = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(backup)?;
+                std::io::copy(&mut original, &mut copy)?;
+                copy.flush()?;
+                copy.sync_all()?;
+                // Close both handles before replacing the original on Windows.
+            }
+            foldvia_platform::save_settings(&path, &settings)?;
+            Ok(())
+        })();
+        match attempt {
+            Ok(()) => {
+                result.replace(Some(settings));
+                if let Err(error) = window.hide() {
+                    window.set_detail(error.to_string().into());
+                }
+            }
+            Err(error) => window.set_detail(format!("恢复失败：{error}").into()),
+        }
+    });
+    let weak = window.as_weak();
+    window.on_exit(move || {
+        if let Some(window) = weak.upgrade()
+            && let Err(error) = window.hide()
+        {
+            window.set_detail(error.to_string().into());
+        }
+    });
+    window.run()?;
+    Ok(restored.take())
+}
 fn device(value: &str) -> Option<DeviceId> {
     Some(DeviceId(hex::decode(value).ok()?.try_into().ok()?))
 }
@@ -151,11 +211,9 @@ struct FileView {
     revision: u64,
     path: String,
     /// Remote entries accumulated across cursor pages of the same directory.
-    entries: Vec<EntryItem>,
-    /// The next `Directory` reply is a continuation, not a fresh listing.
-    appending: bool,
-    /// Outgoing file sessions when a code-based file connection was requested.
-    waiting: Option<usize>,
+    /// The exact connection requested by the file connection form.
+    waiting: Option<foldvia_core::application::ConnectionId>,
+    selected_connection: Option<foldvia_core::application::ConnectionId>,
     /// UI-side transfer rate estimate derived from snapshot byte deltas.
     speeds: HashMap<SessionId, SpeedSample>,
 }
@@ -218,54 +276,121 @@ fn transfer_fields(
         transfer.error.clone().unwrap_or_default(),
     )
 }
-fn show_local(ui: &MainWindow, path: &str) {
-    let result = if path.is_empty() {
-        foldvia_platform::filesystem::roots().map(|roots| {
-            let entries = roots
-                .into_iter()
-                .map(|root| LocalEntryItem {
-                    name: root.clone().into(),
-                    path: root.into(),
-                    directory: true,
-                    size: SharedString::default(),
-                })
-                .collect::<Vec<_>>();
-            ("此电脑".to_string(), String::new(), entries)
-        })
-    } else {
-        let base = PathBuf::from(path);
-        foldvia_platform::filesystem::list(&base).map(|entries| {
-            let caption = base.to_string_lossy().into_owned();
-            let mut items = Vec::with_capacity(entries.len() + 1);
-            if let Some(parent) = base.parent() {
-                items.push(LocalEntryItem {
-                    name: "..".into(),
-                    path: parent.to_string_lossy().into_owned().into(),
-                    directory: true,
-                    size: SharedString::default(),
-                });
+fn local_browser(ui: &MainWindow, runtime: &tokio::runtime::Runtime) {
+    use foldvia_platform::filesystem::{self, DirectoryEntry};
+    let (requests, mut work) = tokio::sync::watch::channel((0u64, String::new(), false));
+    let generation = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let start = {
+        let generation = generation.clone();
+        let weak = ui.as_weak();
+        move |path: String, next: bool| {
+            if let Some(ui) = weak.upgrade() {
+                let id = generation.fetch_add(1, Ordering::AcqRel) + 1;
+                ui.set_local_loading(true);
+                ui.set_local_notice(SharedString::default());
+                requests.send_replace((id, path, next));
             }
-            items.extend(entries.into_iter().map(|entry| LocalEntryItem {
-                name: entry.name.into(),
-                path: entry.path.to_string_lossy().into_owned().into(),
-                directory: entry.directory,
-                size: if entry.directory {
-                    SharedString::default()
-                } else {
-                    human_bytes(entry.bytes).into()
-                },
-            }));
-            (caption.clone(), caption, items)
-        })
-    };
-    match result {
-        Ok((caption, resolved, entries)) => {
-            ui.set_local_caption(caption.into());
-            ui.set_local_path(resolved.into());
-            ui.set_local_entries(ModelRc::new(VecModel::from(entries)));
         }
-        Err(error) => ui.set_status_text(format!("无法读取本地目录：{error}").into()),
-    }
+    };
+    let navigate = start.clone();
+    ui.on_local_browse(move |path| navigate(path.to_string(), false));
+    let weak = ui.as_weak();
+    let next = start.clone();
+    ui.on_local_next(move || {
+        if let Some(ui) = weak.upgrade() {
+            next(ui.get_local_path().to_string(), true);
+        }
+    });
+    let weak = ui.as_weak();
+    runtime.spawn(async move {
+        let mut cursor = None;
+        while work.changed().await.is_ok() {
+            let (id, path, next) = work.borrow_and_update().clone();
+            let previous = if next { cursor.take() } else { None };
+            let base = PathBuf::from(&path);
+            let result = tokio::task::spawn_blocking(move || {
+                if path.is_empty() {
+                    return filesystem::roots().map(|roots| {
+                        let rows = roots
+                            .into_iter()
+                            .map(|root| DirectoryEntry {
+                                name: root.clone(),
+                                path: root.into(),
+                                directory: true,
+                                bytes: 0,
+                            })
+                            .collect();
+                        (base, rows, None, 0usize)
+                    });
+                }
+                let page = filesystem::list_page(&base, previous.as_ref())?;
+                let mut rows = page.entries;
+                if let Some(parent) = base.parent() {
+                    rows.insert(
+                        0,
+                        DirectoryEntry {
+                            name: "..".into(),
+                            path: parent.to_owned(),
+                            directory: true,
+                            bytes: 0,
+                        },
+                    );
+                }
+                Ok((base, rows, page.next, page.unreadable))
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()));
+            let result = result.map(|(base, entries, next, unreadable)| {
+                cursor = next;
+                (base, entries, cursor.is_some(), unreadable)
+            });
+            let weak = weak.clone();
+            let revision = generation.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if id != revision.load(Ordering::Acquire) {
+                    return;
+                }
+                let Some(ui) = weak.upgrade() else { return };
+                ui.set_local_loading(false);
+                match result {
+                    Ok((base, entries, more, unreadable)) => {
+                        let resolved = base.to_string_lossy();
+                        ui.set_local_caption(if resolved.is_empty() {
+                            "此电脑".into()
+                        } else {
+                            resolved.as_ref().into()
+                        });
+                        ui.set_local_path(resolved.as_ref().into());
+                        ui.set_local_has_next(more);
+                        ui.set_local_entries(ModelRc::new(VecModel::from(
+                            entries
+                                .into_iter()
+                                .map(|entry| LocalEntryItem {
+                                    name: entry.name.into(),
+                                    path: entry.path.to_string_lossy().as_ref().into(),
+                                    directory: entry.directory,
+                                    size: if entry.directory {
+                                        SharedString::default()
+                                    } else {
+                                        human_bytes(entry.bytes).into()
+                                    },
+                                })
+                                .collect::<Vec<_>>(),
+                        )));
+                        if unreadable != 0 {
+                            ui.set_local_notice(format!("有 {unreadable} 个条目无法读取。").into());
+                        }
+                    }
+                    Err(error) => {
+                        ui.set_local_has_next(false);
+                        ui.set_local_notice(format!("无法读取本地目录：{error}").into());
+                    }
+                }
+            });
+        }
+    });
+    start(String::new(), false);
 }
 fn save_tracked(
     ui: &slint::Weak<MainWindow>,
@@ -358,17 +483,34 @@ fn push_message(
         ui.set_form_error(shown.into());
     }
 }
-fn sync_settings(ui: &MainWindow, s: &Snapshot, displays: &mut Vec<DisplayChoice>) {
+fn sync_settings(
+    ui: &MainWindow,
+    s: &Snapshot,
+    previous: Option<&Settings>,
+    displays: &mut Vec<DisplayChoice>,
+) {
     show_displays(ui, displays, s.settings.capture_display.as_deref());
     ui.set_upload_limit_text(s.settings.upload_limit_mbps.to_string().into());
-    ui.set_video_width(s.settings.video.max_width as i32);
-    ui.set_video_height(s.settings.video.max_height as i32);
-    ui.set_video_fps(s.settings.video.fps as i32);
-    ui.set_video_mbps(
-        (s.settings.video.bitrate as f64 / 1_000_000.0)
-            .to_string()
-            .into(),
-    );
+    let preset = match s.settings.video_preset {
+        foldvia_core::VideoPreset::Smooth => 0,
+        foldvia_core::VideoPreset::Balanced => 1,
+        foldvia_core::VideoPreset::Clear => 2,
+        foldvia_core::VideoPreset::Custom => 3,
+    };
+    ui.set_applied_video_preset(preset);
+    if previous.is_none_or(|old| {
+        old.video != s.settings.video || old.video_preset != s.settings.video_preset
+    }) {
+        ui.set_video_width(s.settings.video.max_width.to_string().into());
+        ui.set_video_height(s.settings.video.max_height.to_string().into());
+        ui.set_video_fps(s.settings.video.fps.to_string().into());
+        ui.set_video_mbps(
+            (s.settings.video.bitrate as f64 / 1_000_000.0)
+                .to_string()
+                .into(),
+        );
+        ui.set_video_custom(preset == 3);
+    }
     ui.set_lan_only(s.settings.lan_only);
     ui.set_runtime_lan_only(s.settings.lan_only);
     ui.set_block_incoming(s.settings.block_incoming);
@@ -376,7 +518,6 @@ fn sync_settings(ui: &MainWindow, s: &Snapshot, displays: &mut Vec<DisplayChoice
     ui.set_auto_confirm(s.settings.bound_without_confirmation);
     ui.set_request_clipboard(s.settings.request_clipboard);
     ui.set_allow_audio(s.settings.allow_audio);
-    ui.set_video_custom(s.settings.video_preset == foldvia_core::VideoPreset::Custom);
     ui.set_reduce_motion(s.settings.reduce_motion);
     ui.set_use_official(s.settings.selected == ServerEndpoint::official());
     if s.settings.selected != ServerEndpoint::official() {
@@ -539,7 +680,7 @@ fn render(
     if previous.is_none_or(|p| p.settings != s.settings) {
         // 有尚未确认的保存时保留界面上的新编辑，避免旧快照回写吞掉用户的下一次操作。
         if apply_settings {
-            sync_settings(ui, s, displays);
+            sync_settings(ui, s, previous.map(|p| &p.settings), displays);
         }
         if previous.is_some_and(|p| {
             p.settings.lan_only != s.settings.lan_only || p.settings.selected != s.settings.selected
@@ -570,6 +711,10 @@ fn render(
                 .map(|p| PendingItem {
                     id: hex::encode(p.session.0).into(),
                     title: format!("{} · {}", p.requester, p.device).into(),
+                    control: p.permissions.control,
+                    files: p.permissions.files,
+                    clipboard: p.permissions.clipboard,
+                    audio: p.permissions.audio && s.settings.allow_audio && cfg!(windows),
                     permissions: [
                         p.permissions.control.then_some("桌面控制（含键鼠）"),
                         p.permissions.files.then_some("文件访问"),
@@ -586,16 +731,6 @@ fn render(
                 })
                 .collect::<Vec<_>>(),
         )));
-    }
-    if previous.is_none_or(|p| p.audio_request != s.audio_request) {
-        ui.set_audio_request_open(s.audio_request.is_some());
-        ui.set_audio_request_title(
-            s.audio_request
-                .as_ref()
-                .map(|request| request.title.clone())
-                .unwrap_or_default()
-                .into(),
-        );
     }
     if previous.is_none_or(|p| p.sessions != s.sessions) {
         ui.set_has_clipboard_notice(s.sessions.iter().any(|s| s.clipboard_bytes > 0));
@@ -734,38 +869,40 @@ fn render(
             files.target = None;
         }
     }
-    if let Some(base) = files.waiting {
-        let outgoing = s
+    if let Some(connection) = files.waiting {
+        if let Some(view) = s
             .sessions
             .iter()
-            .filter(|v| v.files && !v.incoming)
-            .collect::<Vec<_>>();
-        if outgoing.len() > base {
-            if let Some(view) = outgoing.last() {
-                ui.set_selected_session(hex::encode(view.session.0).into());
-                ui.set_page(2);
-            }
+            .find(|v| v.connection == connection && v.files && !v.incoming)
+        {
+            ui.set_selected_session(hex::encode(view.session.0).into());
+            ui.set_page(2);
             files.waiting = None;
         } else if !s.busy {
             files.waiting = None;
         }
     }
+    let active = |view: &&foldvia_core::application::SessionView| view.files && !view.incoming;
     let selected = session(ui.get_selected_session().as_str());
-    if !s
+    let matching = s
         .sessions
         .iter()
-        .any(|s| Some(s.session) == selected && s.files && !s.incoming)
-    {
-        ui.set_selected_session("".into());
-        ui.set_entries(ModelRc::default());
-        ui.set_roots(ModelRc::default());
-        ui.set_has_next(false);
-        files.path.clear();
-        if let Some(session) = s.sessions.iter().find(|s| !s.incoming && s.files) {
-            ui.set_selected_session(hex::encode(session.session.0).into());
-        }
+        .filter(active)
+        .find(|view| Some(view.session) == selected);
+    let selected_view = matching.or_else(|| {
+        s.sessions
+            .iter()
+            .filter(active)
+            .find(|view| Some(view.connection) == files.selected_connection)
+    });
+    let selected = selected_view.map(|view| view.session);
+    if let Some(view) = selected_view {
+        files.selected_connection = Some(view.connection);
     }
-    let selected = session(ui.get_selected_session().as_str());
+    let selected_text = selected.map_or_else(String::new, |id| hex::encode(id.0));
+    if ui.get_selected_session() != selected_text.as_str() {
+        ui.set_selected_session(selected_text.into());
+    }
     ui.set_file_busy(
         selected
             .and_then(|id| s.file_browsers.get(&id))
@@ -826,33 +963,30 @@ fn render(
                 entries,
                 cursor,
             } => {
-                let continuation = files.appending;
-                if !continuation {
-                    files.entries.clear();
-                    if files.path != *path {
-                        ui.set_remote_file("".into());
-                    }
+                if files.path != *path {
+                    ui.set_remote_file("".into());
                 }
                 files.path = path.clone();
-                // A cursor reply carries only the next page: append it, otherwise
-                // "加载更多" would replace the rows the user already sees.
-                files.entries.extend(entries.iter().map(|e| EntryItem {
-                    name: e.name.clone().into(),
-                    directory: e.directory,
-                    size: if e.directory {
-                        SharedString::default()
-                    } else {
-                        human_bytes(e.bytes).into()
-                    },
-                }));
-                files.appending = false;
+                // Core's snapshot already includes all pages read so far.
+                let rows = entries
+                    .iter()
+                    .map(|e| EntryItem {
+                        name: e.name.clone().into(),
+                        directory: e.directory,
+                        size: if e.directory {
+                            SharedString::default()
+                        } else {
+                            human_bytes(e.bytes).into()
+                        },
+                    })
+                    .collect::<Vec<_>>();
                 // The selected name may be gone after a delete or rename.
                 let current = ui.get_remote_file();
-                if !current.is_empty() && !files.entries.iter().any(|e| e.name == current) {
+                if !current.is_empty() && !rows.iter().any(|e| e.name == current) {
                     ui.set_remote_file("".into());
                 }
                 ui.set_remote_path(path.clone().into());
-                ui.set_entries(ModelRc::new(VecModel::from(files.entries.clone())));
+                ui.set_entries(ModelRc::new(VecModel::from(rows)));
                 ui.set_has_next(cursor.is_some());
             }
             FileReply::Desktop { path } => ui.set_remote_path(path.clone().into()),
@@ -974,8 +1108,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )),
         PendingOutcome::None => None,
     };
-    let settings: Settings = load_settings(&directory.join("settings.json"))?.unwrap_or_default();
-    settings.validate()?;
+    let path = directory.join("settings.json");
+    let settings = match load_settings::<Settings>(&path)
+        .map_err(|error| error.to_string())
+        .and_then(|stored| {
+            let settings = stored.unwrap_or_default();
+            settings.validate().map_err(|error| error.to_string())?;
+            Ok(settings)
+        }) {
+        Ok(settings) => settings,
+        Err(error) => {
+            let Some(settings) = recover_settings(&path, error)? else {
+                return Ok(());
+            };
+            settings
+        }
+    };
     let runtime = tokio::runtime::Runtime::new()?;
     let name = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
@@ -1051,14 +1199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    {
-        let w = ui.as_weak();
-        ui.on_local_browse(move |path| {
-            if let Some(ui) = w.upgrade() {
-                show_local(&ui, path.as_str());
-            }
-        });
-    }
+    local_browser(&ui, &runtime);
     {
         let c = controller.clone();
         let w = ui.as_weak();
@@ -1153,7 +1294,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     ui.set_version_text(format!("Foldvia 折距 · 版本 {APP_VERSION}").into());
     ui.set_protocol_text(format!("线协议 v{}", foldvia_protocol::VERSION).into());
-    show_local(&ui, "");
     let latest = Rc::new(RefCell::new(views.borrow_and_update().clone()));
     let latest_update = Rc::new(RefCell::new(update_views.borrow().clone()));
     let files = Rc::new(RefCell::new(FileView::default()));
@@ -1222,7 +1362,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_saving_settings(false);
                             ui.set_save_feedback(SharedString::default());
                             let snapshot = views.borrow();
-                            sync_settings(&ui, &snapshot, &mut displays.borrow_mut());
+                            sync_settings(
+                                &ui,
+                                &snapshot,
+                                Some(&snapshot.settings),
+                                &mut displays.borrow_mut(),
+                            );
                         }
                     }
                 }
@@ -1450,24 +1595,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = controller.clone();
         let w = ui.as_weak();
         let files = files.clone();
-        let latest = latest.clone();
         ui.on_connect_code(move |number, pin| {
-            files.borrow_mut().waiting = Some(
-                latest
-                    .borrow()
-                    .sessions
-                    .iter()
-                    .filter(|v| v.files && !v.incoming)
-                    .count(),
-            );
-            send(
-                &w,
-                &c,
-                Command::Connect(JoinTarget::Code {
-                    number: number.to_string(),
-                    pin: pin.to_string(),
-                }),
-            )
+            let Some(ui) = w.upgrade() else { return };
+            if ui.get_busy() {
+                return;
+            }
+            let pair = foldvia_protocol::pairing::PairCode::parse(&number)
+                .or_else(|| foldvia_protocol::pairing::PairCode::new(&number, &pin));
+            let Some(pair) = pair else {
+                ui.set_connect_pending(false);
+                ui.set_status_text("请输入有效控制码和验证码，或粘贴完整连接口令。".into());
+                return;
+            };
+            let connection = foldvia_core::application::ConnectionId::new();
+            match c.send(Command::ConnectFileCode {
+                number: pair.number,
+                pin: pair.pin,
+                connection,
+            }) {
+                Ok(()) => files.borrow_mut().waiting = Some(connection),
+                Err(err) => {
+                    ui.set_connect_pending(false);
+                    ui.set_status_text(err.to_string().into());
+                }
+            }
         });
     }
     {
@@ -1484,9 +1635,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let c = controller.clone();
         let w = ui.as_weak();
-        ui.on_decide(move |id, allow| {
+        ui.on_decide(move |id, allow, control, files, clipboard, audio| {
             if let Some(session) = session(&id) {
-                send(&w, &c, Command::Decide { session, allow });
+                let command = if allow {
+                    Command::DecidePermissions {
+                        session,
+                        permissions: foldvia_protocol::Permissions {
+                            control,
+                            files,
+                            clipboard,
+                            audio,
+                        },
+                    }
+                } else {
+                    Command::Decide {
+                        session,
+                        allow: false,
+                    }
+                };
+                send(&w, &c, command);
             }
         });
     }
@@ -1497,22 +1664,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(session) = session(&id) {
                 send(&w, &c, Command::RequestAudio(session));
             }
-        });
-    }
-    {
-        let c = controller.clone();
-        let w = ui.as_weak();
-        let latest = latest.clone();
-        ui.on_decide_audio(move |allow| {
-            let Some(session) = latest
-                .borrow()
-                .audio_request
-                .as_ref()
-                .map(|request| request.session)
-            else {
-                return;
-            };
-            send(&w, &c, Command::DecideAudio { session, allow });
         });
     }
     {
@@ -1634,10 +1785,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ServerEndpoint::parse(&address)
             };
             match endpoint {
+                Ok(endpoint) if !lan && !endpoint.permits_service_requests() => {
+                    if let Some(ui) = w.upgrade() {
+                        ui.set_message_text(
+                            "远程服务器必须使用 HTTPS。请更新服务器地址后重试。".into(),
+                        );
+                    }
+                }
                 Ok(endpoint) => {
                     next.selected = endpoint;
                     next.lan_only = lan;
-                    if next.selected.insecure() {
+                    if !lan && next.selected.insecure() {
                         *pending_insecure.borrow_mut() = Some(next);
                         if let Some(ui) = w.upgrade() {
                             ui.set_insecure_address(address.clone());
@@ -1679,7 +1837,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let latest = latest.clone();
         let pending = pending_save.clone();
         ui.on_apply_quality(move |width, height, fps, mbps| {
-            let request = match video_request(width, height, fps, mbps.as_str()) {
+            let request = match video_request(
+                width.trim().parse().unwrap_or(0),
+                height.trim().parse().unwrap_or(0),
+                fps.trim().parse().unwrap_or(0),
+                mbps.as_str(),
+            ) {
                 Ok(r) => r,
                 Err(e) => {
                     if let Some(ui) = w.upgrade() {
@@ -1945,15 +2108,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let c = controller.clone();
         let w = ui.as_weak();
         let latest = latest.clone();
-        let files = files.clone();
         ui.on_file_action(move |id, action, remote, local| {
             let Some(session) = session(&id) else {
                 return;
             };
-            if action.as_str() == "next" {
-                // Mark the next directory reply as a continuation page.
-                files.borrow_mut().appending = true;
-            }
             let action = match action.as_str() {
                 "desktop" => FileAction::Metadata(FileCommand::Desktop),
                 "next" => {
@@ -2063,6 +2221,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn directory_page_keeps_entries_beyond_the_first_two_thousand() {
+        let directory = tempfile::tempdir().unwrap();
+        for index in 0..2001 {
+            std::fs::File::create(directory.path().join(format!("entry-{index:04}"))).unwrap();
+        }
+        let first = foldvia_platform::filesystem::list_page(directory.path(), None).unwrap();
+        assert_eq!(first.entries.len(), 2000);
+        assert_eq!(first.unreadable, 0);
+        let cursor = first.next.unwrap();
+        let last =
+            foldvia_platform::filesystem::list_page(directory.path(), Some(&cursor)).unwrap();
+        assert_eq!(last.entries.len(), 1);
+        assert_eq!(last.entries[0].name, "entry-2000");
+        assert!(last.next.is_none());
+        assert!(
+            foldvia_platform::filesystem::list_page(
+                &directory.path().join("another"),
+                Some(&cursor)
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn quality_request_rejects_non_finite_overflow_and_out_of_range_inputs() {
         for (input, expected) in [

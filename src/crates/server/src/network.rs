@@ -126,6 +126,11 @@ impl NetworkServer {
         self.traffic.snapshot()
     }
 
+    /// Aggregate endpoint counters for capacity diagnostics.
+    pub fn quic_stats(&self) -> quinn::EndpointStats {
+        self.endpoint.stats()
+    }
+
     pub fn start(
         state: &mut AppState,
         reliable: SocketAddr,
@@ -136,7 +141,7 @@ impl NetworkServer {
         }
         let identity = QuicIdentity::generate()?;
         let certificate = identity.fingerprint();
-        let endpoint = transport::listen(reliable, identity)?;
+        let endpoint = transport::listen_service(reliable, identity)?;
         let udp = Arc::new(transport::bind_udp(media)?);
         let max_sessions = state.store.limits.remote_sessions;
         let traffic = Arc::new(Traffic::default());

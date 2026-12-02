@@ -16,6 +16,19 @@ impl Drop for Intent {
         }
     }
 }
+impl Intent {
+    pub(super) fn without_audio(&self) -> Self {
+        Self {
+            connection: self.connection,
+            target: self.target.clone(),
+            permissions: Permissions {
+                audio: false,
+                ..self.permissions
+            },
+            expected: self.expected,
+        }
+    }
+}
 pub(super) struct Outgoing {
     pub peer: ConnectedPeer,
     pub intent: Arc<Intent>,
@@ -190,9 +203,10 @@ pub(super) async fn initial(
     dialer: Dialer,
     target: JoinTarget,
     permissions: Permissions,
+    connection: Option<ConnectionId>,
 ) -> Result<Outgoing, String> {
     let mut intent = Intent {
-        connection: ConnectionId::new(),
+        connection: connection.unwrap_or_default(),
         target,
         permissions,
         expected: None,
@@ -234,6 +248,67 @@ async fn restore(
             }
             _ => return Err("重新连接超时，请重新发起连接。".into()),
         }
+    }
+}
+
+impl Actor {
+    pub(super) fn request_audio(&mut self, id: SessionId) {
+        if self.snapshot.busy {
+            return;
+        }
+        let Some(session) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let Some(intent) = session.intent.as_ref() else {
+            return;
+        };
+        if session.view.incoming
+            || !session.view.desktop
+            || session.view.audio
+            || session.view.audio_requested
+        {
+            return;
+        }
+        let dialer = if let Some(lan) = self.lan.clone() {
+            Dialer::Lan(lan)
+        } else if let (Some(node), Some(login)) = (self.node.clone(), self.login.credential()) {
+            Dialer::Server(node, login.token.clone())
+        } else {
+            self.snapshot.status = "请先登录当前服务器，再请求声音授权。".into();
+            return;
+        };
+        let target = match &intent.target {
+            JoinTarget::Managed { device } => JoinTarget::ManagedConfirmed { device: *device },
+            other => other.clone(),
+        };
+        let mut next = Intent {
+            target,
+            permissions: Permissions {
+                control: session.view.desktop,
+                files: session.view.files,
+                clipboard: session.view.clipboard,
+                audio: true,
+            },
+            expected: Some(session.view.device_id),
+            connection: session.view.connection,
+        };
+        let current = session.connection.clone();
+        session.view.audio_requested = true;
+        self.snapshot.status = "等待受控端批准含声音的新会话，当前画面继续。".into();
+        self.jobs.spawn(async move {
+            let result = tokio::select! {
+                _ = current.closed() => Err("原会话已关闭。".into()),
+                result = dialer.connect(&next) => result.map_err(|error| error.message).and_then(|(peer, _)| {
+                    if !peer.permissions().audio {
+                        return Err("受控端未批准系统声音。".into());
+                    }
+                    // Future retries must keep only the permissions actually approved.
+                    next.permissions = peer.permissions();
+                    Ok(Outgoing { peer, intent: Arc::new(next) })
+                }),
+            };
+            Event::AudioReplacement(id, result)
+        });
     }
 }
 impl Actor {

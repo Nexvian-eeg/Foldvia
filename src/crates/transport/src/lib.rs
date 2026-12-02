@@ -2,7 +2,9 @@
 #![forbid(unsafe_code)]
 use bytes::Bytes;
 use foldvia_protocol::{ALPN, MAX_CONTROL_BYTES, NoiseKey, ProtocolError};
+use hmac::{Hmac, Mac};
 use quinn::{ClientConfig, Endpoint, ServerConfig, TransportConfig};
+use quinn_proto::{ConnectionId, ConnectionIdGenerator, InvalidCid};
 use rustls::{
     DigitallySignedStruct, SignatureScheme,
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
@@ -124,6 +126,69 @@ fn limits() -> Arc<TransportConfig> {
 }
 
 pub fn listen(bind: SocketAddr, identity: QuicIdentity) -> Result<Endpoint, TransportError> {
+    listen_with_config(bind, identity, quinn::EndpointConfig::default())
+}
+
+/// Address-validated service listener. Quinn's default hashed CID has a
+/// 24-bit nonce, and Retry generates a CID without consulting the active CID
+/// map. A wider nonce avoids Retry collisions in a large live population.
+pub fn listen_service(
+    bind: SocketAddr,
+    identity: QuicIdentity,
+) -> Result<Endpoint, TransportError> {
+    let mut config = quinn::EndpointConfig::default();
+    config.cid_generator(|| Box::new(ServiceConnectionIds::new()));
+    listen_with_config(bind, identity, config)
+}
+
+struct ServiceConnectionIds(Hmac<Sha256>);
+impl ServiceConnectionIds {
+    const NONCE_BYTES: usize = 8;
+    const TAG_BYTES: usize = 8;
+    const LEN: usize = Self::NONCE_BYTES + Self::TAG_BYTES;
+
+    fn new() -> Self {
+        let key = Zeroizing::new(rand::random::<[u8; 32]>());
+        // HMAC accepts a key of any size.
+        Self(Hmac::new_from_slice(key.as_slice()).expect("valid HMAC key"))
+    }
+}
+impl ConnectionIdGenerator for ServiceConnectionIds {
+    fn generate_cid(&mut self) -> ConnectionId {
+        let nonce = rand::random::<[u8; Self::NONCE_BYTES]>();
+        let mut mac = self.0.clone();
+        mac.update(&nonce);
+        let tag = mac.finalize().into_bytes();
+        let mut cid = [0u8; Self::LEN];
+        cid[..Self::NONCE_BYTES].copy_from_slice(&nonce);
+        cid[Self::NONCE_BYTES..].copy_from_slice(&tag[..Self::TAG_BYTES]);
+        ConnectionId::new(&cid)
+    }
+
+    fn validate(&self, cid: &ConnectionId) -> Result<(), InvalidCid> {
+        if cid.len() != Self::LEN {
+            return Err(InvalidCid);
+        }
+        let (nonce, tag) = cid.split_at(Self::NONCE_BYTES);
+        let mut mac = self.0.clone();
+        mac.update(nonce);
+        mac.verify_truncated_left(tag).map_err(|_| InvalidCid)
+    }
+
+    fn cid_len(&self) -> usize {
+        Self::LEN
+    }
+
+    fn cid_lifetime(&self) -> Option<Duration> {
+        None
+    }
+}
+
+fn listen_with_config(
+    bind: SocketAddr,
+    identity: QuicIdentity,
+    endpoint: quinn::EndpointConfig,
+) -> Result<Endpoint, TransportError> {
     let mut tls = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![identity.certificate], identity.key.into())
@@ -135,7 +200,7 @@ pub fn listen(bind: SocketAddr, identity: QuicIdentity) -> Result<Endpoint, Tran
     let mut config = ServerConfig::with_crypto(Arc::new(crypto));
     config.transport_config(limits());
     Endpoint::new(
-        quinn::EndpointConfig::default(),
+        endpoint,
         Some(config),
         udp_socket(bind)?,
         Arc::new(quinn::TokioRuntime),
@@ -388,6 +453,18 @@ impl EncryptedChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_connection_ids_are_scoped_to_the_listener() {
+        let mut ids = ServiceConnectionIds::new();
+        let other = ServiceConnectionIds::new();
+        let id = ids.generate_cid();
+        assert_eq!(id.len(), 16);
+        assert_ne!(id, ids.generate_cid());
+        assert!(ids.validate(&id).is_ok());
+        assert!(other.validate(&id).is_err());
+        assert!(ids.validate(&ConnectionId::new(&id[..8])).is_err());
+    }
     #[test]
     fn e2e_identity_transcript_and_replay() {
         let host = DeviceIdentity::generate().unwrap();

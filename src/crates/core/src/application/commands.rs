@@ -3,6 +3,17 @@ use super::*;
 
 impl Actor {
     pub(super) fn command(&mut self, command: Command) {
+        let (command, connection) = match command {
+            Command::ConnectFileCode {
+                number,
+                pin,
+                connection,
+            } => (
+                Command::Connect(JoinTarget::Code { number, pin }),
+                Some(connection),
+            ),
+            other => (other, None),
+        };
         let desktop = matches!(&command, Command::View(_));
         if let Some(lan) = self.lan.clone() {
             match command {
@@ -30,7 +41,8 @@ impl Actor {
                     self.snapshot.status = "正在发现局域网设备并验证验证码…".into();
                     self.jobs.spawn(async move {
                         Event::Connected(
-                            reconnect::initial(Dialer::Lan(lan), target, permissions).await,
+                            reconnect::initial(Dialer::Lan(lan), target, permissions, connection)
+                                .await,
                         )
                     });
                     return;
@@ -192,59 +204,12 @@ impl Actor {
             }
             Command::Reconnect => self.refresh_registration(),
             Command::Logout => self.logout(),
-            Command::Decide { session, allow } => self.decide(session, allow, false),
-            Command::RequestAudio(id) => {
-                let Some(session) = self.sessions.get_mut(&id) else {
-                    return;
-                };
-                if session.view.incoming || !session.view.desktop || session.view.audio {
-                    self.snapshot.status = "当前会话无需请求声音。".into();
-                    return;
-                }
-                if session.view.audio_requested {
-                    return;
-                }
-                match session
-                    .media_commands
-                    .try_send(crate::video::Command::RequestAudio)
-                {
-                    Ok(()) => {
-                        session.view.audio_requested = true;
-                        self.snapshot.status = "已向对方请求接收系统声音，等待确认。".into();
-                    }
-                    Err(_) => {
-                        self.snapshot.status = "声音请求未被接受，请稍后重试。".into();
-                    }
-                }
-            }
-            Command::DecideAudio { session: id, allow } => {
-                let Some(session) = self.sessions.get_mut(&id) else {
-                    return;
-                };
-                if !session.view.incoming {
-                    self.snapshot.status = "只有受控端可以处理声音请求。".into();
-                    return;
-                }
-                let command = if allow {
-                    crate::video::Command::AllowAudio
-                } else {
-                    crate::video::Command::DenyAudio
-                };
-                if session.media_commands.try_send(command).is_err() {
-                    self.snapshot.status = "声音请求处理失败，请稍后重试。".into();
-                    return;
-                }
-                session.view.audio = allow;
-                session.view.audio_requested = false;
-                session.view.audio_muted = false;
-                self.resolve_audio_request(id);
-                self.project_audio_requests();
-                self.snapshot.status = if allow {
-                    "已允许对方接收本机系统声音（仅本次会话）。".into()
-                } else {
-                    "已拒绝本次声音请求。".into()
-                };
-            }
+            Command::Decide { session, allow } => self.decide(session, allow, None),
+            Command::DecidePermissions {
+                session,
+                permissions,
+            } => self.decide(session, true, Some(permissions)),
+            Command::RequestAudio(id) => self.request_audio(id),
             Command::RevokeAudio(id) => {
                 let Some(session) = self.sessions.get_mut(&id) else {
                     return;
@@ -482,6 +447,9 @@ impl Actor {
                         self.rotate(true);
                     }
                     Command::Connect(target) | Command::View(target) => {
+                        if self.snapshot.busy {
+                            return;
+                        }
                         let Some(account) = self.login.credential() else {
                             self.snapshot.status = "请先登录当前服务器账号。".into();
                             return;
@@ -519,6 +487,7 @@ impl Actor {
                                     } else {
                                         FILES
                                     },
+                                    connection,
                                 )
                                 .await,
                             )

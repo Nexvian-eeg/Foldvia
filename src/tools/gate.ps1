@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Every tier is a superset of the previous one. Pick the smallest tier that
-  covers the change; CI runs `-Tier full` on main and release tags.
+  covers the change. Run full on a Windows desktop with supported hardware.
 
     fast     format + architecture boundaries + workspace check          (~1 min)
     unit     fast + library/unit tests for the changed crates             (~3 min)
@@ -24,7 +24,8 @@ param(
     [string]$Tier = 'standard',
     [switch]$Offline,
     [string]$LogDir = 'verification/local',
-    [switch]$SkipUi
+    [switch]$SkipUi,
+    [switch]$Visual1080p
 )
 $ErrorActionPreference = 'Stop'
 $src = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -35,7 +36,9 @@ $cargoArgs = @()
 if ($Offline) { $cargoArgs += @('--offline', '--locked') }
 
 $script:failed = @()
-function Step([string]$name, [scriptblock]$body) {
+$script:skipped = @()
+$script:results = [ordered]@{}
+function Step([string]$name, [scriptblock]$body, [switch]$AllowSkip) {
     Write-Output "== $name"
     $slug = $name.ToLower() -replace '[^a-z0-9]+', '-'
     $log = Join-Path $LogDir "$slug.log"
@@ -52,11 +55,19 @@ function Step([string]$name, [scriptblock]$body) {
     } finally {
         $ErrorActionPreference = $previous
     }
+    if ($AllowSkip -and $code -eq 2) {
+        $script:skipped += $name
+        $script:results[$name] = 'SKIP'
+        Write-Output "   SKIP -> $log"
+        return
+    }
     if ($code -ne 0) {
         $script:failed += $name
+        $script:results[$name] = 'FAIL'
         Write-Output ("   FAILED: exit code {0} -> {1}" -f $code, $log)
         return
     }
+    $script:results[$name] = 'PASS'
     Write-Output ("   ok ({0:N1}s) -> {1}" -f ((Get-Date) - $started).TotalSeconds, $log)
 }
 
@@ -75,6 +86,9 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 
 Step 'architecture' { python tools/check_architecture.py }
+Step 'weak-network-baseline' {
+    python tools/relay_baseline.py --check docs/benchmarks/weak-network-2026-12-02.raw.json docs/benchmarks/weak-network-2026-12-02.json
+}
 Step 'format' { cargo fmt --all -- --check }
 Step 'clippy' { cargo clippy --workspace --all-targets --release @cargoArgs -- -D warnings }
 
@@ -87,15 +101,18 @@ elseif ($Tier -eq 'unit') {
 
 if ($Tier -in @('ui', 'full') -and -not $SkipUi) {
     Step 'release-build' { cargo build --workspace --release @cargoArgs }
+    $hostExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
     Step 'ui-smoke' {
-        # Windows PowerShell 5.1 has no `pwsh`; use whichever host is running.
-        $hostExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
         & $hostExe -NoProfile -ExecutionPolicy Bypass -File tools/ui_smoke.ps1 -Out (Join-Path $LogDir 'ui')
-        if ($LASTEXITCODE -eq 2) {
-            Write-Output 'UI smoke skipped: no interactive desktop in this session.'
-            $global:LASTEXITCODE = 0
-        }
-    }
+    } -AllowSkip
+    Step 'ui-settings-recovery' {
+        & $hostExe -NoProfile -ExecutionPolicy Bypass -File tools/ui_smoke.ps1 -Out (Join-Path $LogDir 'ui-recovery') -DamagedProfile
+    } -AllowSkip
+} elseif ($Tier -in @('ui', 'full')) {
+    $script:skipped += 'ui-smoke'
+    $script:results['ui-smoke'] = 'SKIP'
+    $script:skipped += 'ui-settings-recovery'
+    $script:results['ui-settings-recovery'] = 'SKIP'
 }
 
 if ($Tier -eq 'full') {
@@ -114,12 +131,59 @@ if ($Tier -eq 'full') {
     Step 'hardware-video' {
         cargo test -p foldvia-server --release @cargoArgs --test video_session wgc_hardware_video_through_current_server_relay -- --ignored --nocapture --test-threads=1
     }
+    Step 'hardware-recovery' {
+        cargo test -p foldvia-server --release @cargoArgs --test video_session wgc_media_only_faults_reauthorize_and_restore_the_actual_controller -- --ignored --nocapture --test-threads=1
+    }
+    Step 'hardware-sdr-quality' {
+        cargo test -p foldvia-platform --release @cargoArgs --lib actual_wgc_color_bar_quality -- --ignored --nocapture --test-threads=1
+    }
+    Step 'hardware-visual-cadence' {
+        cargo test -p foldvia-server --release @cargoArgs --test video_session wgc_visual_cadence_and_static_resume -- --ignored --nocapture --test-threads=1
+    }
+    if ($Visual1080p) {
+        Step 'hardware-visual-1080p' {
+            $old = $env:FOLDVIA_VISUAL_1080P
+            try {
+                $env:FOLDVIA_VISUAL_1080P = '1'
+                cargo test -p foldvia-server --release @cargoArgs --test video_session wgc_visual_cadence_and_static_resume -- --ignored --nocapture --test-threads=1
+            } finally { $env:FOLDVIA_VISUAL_1080P = $old }
+        }
+    }
+    Step 'hardware-audio-stimulus' {
+        cargo build -p foldvia-platform --release @cargoArgs --example audio_tone
+    }
+    if ($script:results['hardware-audio-stimulus'] -eq 'PASS') {
+        Step 'hardware-audio' {
+            $tone = Start-Process 'target/release/examples/audio_tone.exe' -ArgumentList '120' `
+                -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $LogDir 'owned-tone.log') `
+                -RedirectStandardError (Join-Path $LogDir 'owned-tone.stderr')
+            $old = $env:REMOTELINK_AUDIO_TONE_PID
+            try {
+                $env:REMOTELINK_AUDIO_TONE_PID = [string]$tone.Id
+                cargo test -p foldvia-server --release @cargoArgs --test video_session wgc_video_audio_files_and_visibility_share_authorized_relay -- --ignored --nocapture --test-threads=1
+            } finally {
+                $env:REMOTELINK_AUDIO_TONE_PID = $old
+                $tone.Refresh()
+                if (-not $tone.HasExited) { Stop-Process -Id $tone.Id }
+            }
+        }
+    } else {
+        $script:skipped += 'hardware-audio'
+        $script:results['hardware-audio'] = 'SKIP'
+    }
     Step 'benches' { cargo bench -p foldvia-server @cargoArgs --bench dual_plane --bench shared_link }
 }
 
-if ($script:failed.Count -gt 0) {
+$status = if ($script:failed.Count) { 'FAIL' } elseif ($script:skipped.Count) { 'SKIP' } else { 'PASS' }
+[ordered]@{tier=$Tier; status=$status; checks=$script:results} |
+    ConvertTo-Json -Depth 3 | Set-Content (Join-Path $LogDir 'gate.json') -Encoding utf8
+if ($status -eq 'FAIL') {
     Write-Output ("GATE {0}: FAIL ({1})" -f $Tier, ($script:failed -join ', '))
     exit 1
+}
+if ($status -eq 'SKIP') {
+    Write-Output ("GATE {0}: SKIP ({1})" -f $Tier, ($script:skipped -join ', '))
+    exit 2
 }
 Write-Output "GATE ${Tier}: PASS"
 exit 0

@@ -5,6 +5,7 @@ use foldvia_core::{
     files::TransferPhase,
 };
 use foldvia_protocol::{
+    Permissions,
     files::{FileCommand, FileReply},
     signaling::JoinTarget,
 };
@@ -120,12 +121,14 @@ async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
         "Second host".into(),
     );
     let ready = view(&mut sv, |s| s.online && !s.busy).await;
+    let requested_connection = foldvia_core::application::ConnectionId::new();
     send(
         &controller,
-        Command::Connect(JoinTarget::Code {
+        Command::ConnectFileCode {
             number: ready.number,
             pin: ready.pin,
-        }),
+            connection: requested_connection,
+        },
     )
     .await;
     let pending = view(&mut sv, |s| !s.pending.is_empty()).await;
@@ -138,12 +141,14 @@ async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
     )
     .await;
     let connected = view(&mut cv, |s| s.sessions.len() == 2 && !s.busy).await;
-    let other = connected
+    let second_view = connected
         .sessions
         .iter()
-        .find(|s| s.session != id)
-        .unwrap()
-        .session;
+        .find(|s| s.connection == requested_connection)
+        .unwrap();
+    assert_eq!(second_view.device_id, ready.local_device.unwrap());
+    assert_ne!(second_view.session, id);
+    let other = second_view.session;
     view(&mut cv, |s| {
         s.file_browsers.len() == 2 && s.file_browsers.values().all(|b| b.reply.is_some())
     })
@@ -476,11 +481,29 @@ async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
         }),
     )
     .await;
+    let awaiting_files = view(&mut hv, |s| !s.pending.is_empty()).await;
+    let request = &awaiting_files.pending[0];
+    assert!(request.permissions.files && !request.permissions.control);
+    assert!(
+        cv.borrow().sessions.is_empty(),
+        "file-only requests need host consent"
+    );
+    send(
+        &host,
+        Command::DecidePermissions {
+            session: request.session,
+            permissions: Permissions {
+                files: true,
+                ..Permissions::default()
+            },
+        },
+    )
+    .await;
     view(&mut cv, |s| !s.sessions.is_empty()).await;
     let h = view(&mut hv, |s| !s.sessions.is_empty()).await;
     assert!(
         h.pending.is_empty(),
-        "verified device-list connection should be auto-confirmed"
+        "approved file connection should leave the pending queue"
     );
     let ready = view(&mut cv, |s| {
         s.file_browsers
@@ -530,6 +553,15 @@ async fn ui_controller_hosts_confirms_transfers_revokes_and_isolates_lan() {
         Command::Connect(JoinTarget::Managed {
             device: c.local_device.unwrap(),
         }),
+    )
+    .await;
+    let inbound = view(&mut cv, |s| !s.pending.is_empty()).await;
+    send(
+        &controller,
+        Command::Decide {
+            session: inbound.pending[0].session,
+            allow: true,
+        },
     )
     .await;
     view(&mut hv, |s| s.sessions.iter().any(|s| !s.incoming)).await;

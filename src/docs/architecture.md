@@ -51,8 +51,9 @@ Actor 的 JoinSet 任务返回状态变更事件；跨通道事件附作用域�
 
 - UI 意图/投影：`application/api.rs`；命令：`commands.rs`；异步结果：`events.rs`。不要复制 actor 状态到新 manager。
 - 服务连接/策略/租约作用域：`scope.rs`、`registration.rs`；账号：`account.rs`；有限重连：`reconnect.rs`。
-- 新会话能力：protocol 定义用途及权限，streams 做认证分发，core 独立实现功能，`application/session.rs` 编排其生命周期；同时增加真实授权入口测试。
-- 软件更新：版本、来源、Release 校验、下载与摘要只在 `core/update.rs`；UI 只渲染投影并提交意图，client 不直接发 HTTP。安装仍由用户手动执行。
+- 新会话能力：protocol 定义用途及权限，streams 做认证分发，core 独立实现功能，`application/session.rs` 编排其生命周期。应用和桌面验收应通过真实授权入口。
+- 同账号免确认只批准桌面控制。文件、文本剪贴板和声音由受控端明确选择并由 Core 与请求权限取交集。未获声音权限的活动会话通过新签名授权升级，批准前旧会话继续。支持原授权的音频临时停流与撤销分别处理。服务器模式的托管设备升级要求新版服务端识别 `ManagedConfirmed`，旧服务端拒绝时保留原会话。
+- 软件更新：版本、来源、Release 校验、下载与摘要由 `core/update.rs` 所有。客户端在用户确认后完成 UAC 交接，发布工具复用更新器信任根验证上传到草稿的安装包。
 - 文件命令和进度：`application/file_sessions.rs`；安全文件操作与提交：`files/`。目录投影不能充当传输状态。
 - 媒体算法：media；会话协商/恢复：core/video；OS/GPU 实现：platform。不要在 UI 或原生线程添加路由、授权或重试策略。
 - 网络/QoS 回归：`crates/server/tests/support/wan.rs` 提供共享 FIFO、NAT 和 peer media front。直连或后台升级场景使用 `Fixture::open_shaped_paths`，保证中继与直连候选经过同一整形器；不得只整形服务器流量。
@@ -75,6 +76,8 @@ Actor 的 JoinSet 任务返回状态变更事件；跨通道事件附作用域�
 ## 尚未完成与验收边界
 
 协议 5 已接入稳定端到端 QUIC、后台直连升级、候选路径失效降级和恢复、两平面共同换路，以及统一 H.264/AV1 候选、协商和配置失败回退。机制和所有权以 [稳定会话与路径](session-paths.md) 及 [编码架构](av1-status.md) 为准。所有功能仍通过原有用途认证，不重复消费 grant。
+
+服务端公网 QUIC 监听采用按端点验证的 16 字节连接 ID，64 位随机前缀用于降低大量活动连接中 Retry 与已分配 ID 的碰撞概率。服务端仍要求地址验证，并限制未认证握手，设备和会话授权按既有协议独立执行。此设置只用于服务端监听。
 
 当前迁移限于本授权建立时交换的候选；新的拓扑/地址、服务器重启可进入全新授权恢复。AV1 特定硬件的实际编码/显示、公网 NAT、Linux 实机、长稳、服务出口规模与计费持久化不由本机测试证明。原生驱动线程释放可能晚于 actor 取消；有限承载关闭 drain 最迟一秒。没有生产部署、dist 修改或旧账号迁移。
 

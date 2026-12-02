@@ -30,7 +30,7 @@ powershell -File tools\gate.ps1 -Tier standard -Offline
 powershell -File tools\ui_smoke.ps1 -Out verification\local\ui
 ```
 
-`-Tier full` 中的 `#[ignore]` 用例会按顺序单独运行，日志写入 `verification/local/`。失败就是失败，不允许用“环境问题”跳过；确实缺少硬件时保留日志并在报告中标注。
+`-Tier full` 中的 `#[ignore]` 用例按顺序运行。每项日志和机器可读的 `gate.json` 写入 `verification/local/`。退出码 0 对应 PASS，1 对应 FAIL，2 对应 SKIP。要求桌面验收的任务遇到 SKIP 仍待验收。
 
 ## 真实客户端 UI 冒烟
 
@@ -39,7 +39,9 @@ powershell -File tools\ui_smoke.ps1 -Out verification\local\ui
 1. 主窗口成功创建，尺寸与 DPI 正常。
 2. 依次进入设备列表、文件传输、设置，页面内容区确实变化（不是只改了选中态）。
 3. 在设置页切换“允许远程控制”，等待保存后读取 `settings.json`，`block_incoming` 必须真实改变，再切回原值。
-4. 全程进程不退出、不向 stderr 输出。
+4. 损坏配置专项使用 `-DamagedProfile`，确认备份前保留原字节，恢复后主窗启动且默认阻断入站。
+5. 打开设置里的五个面板，确认内容区跟随标签切换。把焦点移至通用标签，从 Tab 到 Enter 验证键盘实际切换到远程配置面板。
+6. 全程进程不退出、不向 stderr 输出。正常冒烟指向本机回环，损坏配置专项恢复到局域网模式。
 
 窗口消息坐标按逻辑像素书写，脚本按窗口 DPI 换算成客户区像素；布局移动会让断言失败，这正是要捕捉的回归。没有交互式桌面时脚本返回 2（跳过），不算通过。
 
@@ -59,8 +61,10 @@ powershell -File tools\ui_smoke.ps1 -Out verification\local\ui
 ## 测量口径
 
 - 延迟分位：从“源端事件产生”到“观察端呈现/输入生效”的单调时钟差，统一取 P50/P95/P99，报告需同时给出样本数与场景。
-- 帧率：以实际 `Present` 计数除以稳态窗口时长；帧间隔记录均值与 P95，丢帧与重复帧分别计数。
+- 帧率：分别记录 WGC 接收／交付、编码输出、解码完成、应用 `Present` 和目标观察器识别的不同源编号。软件提交次数不决定实际内容更新频率。
+- `wgc_visual_cadence_and_static_resume` 使用自产窗口、真实 H.264 和独立 WGC 观察器，只保存编号和单调时间。统计完整一秒内最少画面、间隔 P50/P95/P99 和绘制至目标像素的软件延迟，检查静止编号和恢复后的新编号。单机回环数值必须带实际分辨率和路径；独立 GPU 读回带来的开销需记录。
 - 码率：以线路字节（含包头、AEAD 与 FEC）除以窗口时长，并与协商目标值分列，不把目标值当实测值。
+- 色条画质：使用 WGC 真实采集的自产 SDR 色条作参考，计算 GPU 硬解输出的 RGB PSNR、MAE 和 BT.709 亮度 SSIM。SSIM 使用无重叠 8×8 均匀窗，保留原有 PSNR 和 MAE 门限。
 - 弱网：所有承载（中继与直连）必须经过同一整形器；只整形服务器流量得出的数字不算弱网结论。
 - 每次报告注明时间、构建版本、硬件、DPI、网络条件与是否同机；不同节点不当作隔离 A/B。
 
@@ -73,3 +77,11 @@ powershell -File tools\ui_smoke.ps1 -Out verification\local\ui
 ## 历史基线
 
 `docs/benchmarks/*.json`、`verification/` 中的日志是历史证据，**不等于本轮已重跑**。引用时必须注明原始场景与日期；本轮新增或重跑的结果写入 `verification/local/` 并在提交说明中列出。
+
+弱网 2026-12-02 基线由八个原始场景自动汇总，按 `(link_mbps, impaired)` 对齐。清单保留统一为 LF 换行后的原始文件哈希。
+
+容量试验默认复现单客户端端点，设置 `FOLDVIA_CAPACITY_CLIENT_ENDPOINTS=8` 可分离生成器单端点的竞争。设置 `FOLDVIA_CAPACITY_SERVER_PROCESS=1` 使用专属回环服务端子进程和独立数据目录。三种配置都保持 2000 设备与 45 秒持有期。分进程试验的在线证明来自所有独立会话的持续认证探测及应用轮询，进程内模式还额外直接检查在线目录。
+
+延长检查可设置 `FOLDVIA_CAPACITY_HOLD_WINDOWS=160`，保留同一批 2000 条连接约两小时。每个 45 秒窗口单独检查 HTTP 轮询、认证 UDP 探测和所有活动任务。这个用例覆盖登录与观察控制面，多会话持续视频需另外测量。
+
+视觉用例默认使用与历史工具一致的窗口几何。能同时容纳采集源和观看窗口的桌面可用 `-Tier full -Visual1080p`，直接运行用例可设 `FOLDVIA_VISUAL_1080P=1`。程序严格验证实际协商结果为 1920×1080 和 60 fps。输出的 32 次鼠标反馈把正常输入中的注入时间与独立观察器识别同一变化编号的时间配对。Full 门禁还启动并回收自产 997 Hz WASAPI 音源，用于已批准音频、暂停及重试的真实回归。

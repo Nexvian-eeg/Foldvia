@@ -51,6 +51,12 @@ pub enum Event {
         blocked: Option<foldvia_protocol::input::InputBlockReason>,
     },
     Format(VideoFormat),
+    CaptureCounters {
+        generation: u32,
+        received: u64,
+        delivered: u64,
+        replaced: u64,
+    },
     Encoded {
         generation: u32,
         sequence: u64,
@@ -64,6 +70,8 @@ pub enum Event {
     Presented {
         sequence: u64,
         decode_us: u32,
+        at: Instant,
+        decoded: u64,
     },
     SourceChanged {
         reopen: bool,
@@ -144,10 +152,14 @@ impl Worker {
     pub fn reset_decoder(&self) -> u64 {
         self.reset.fetch_add(1, Ordering::AcqRel) + 1
     }
-    pub fn try_decode(&self, frame: EncodedFrame, epoch: u64) -> bool {
-        self.commands
-            .try_send(Command::Frame { frame, epoch })
-            .is_ok()
+    pub fn try_decode(&self, frame: EncodedFrame, epoch: u64) -> Result<bool, String> {
+        match self.commands.try_send(Command::Frame { frame, epoch }) {
+            Ok(()) => Ok(true),
+            Err(std::sync::mpsc::TrySendError::Full(_)) => Ok(false),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                Err("GPU 解码线程已结束。".into())
+            }
+        }
     }
     pub async fn shutdown(&mut self) -> Result<(), String> {
         let released = self.lease.revoke().map_err(|e| e.to_string());
@@ -200,6 +212,7 @@ mod native {
         active: bool,
         force: bool,
         next_encode: Instant,
+        last_counters: Instant,
         _timer: RealtimeScheduling,
     }
     fn config(width: u32, height: u32, request: VideoRequest) -> VideoConfig {
@@ -269,6 +282,7 @@ mod native {
                 active: false,
                 force: false,
                 next_encode: Instant::now(),
+                last_counters: Instant::now(),
                 _timer: RealtimeScheduling::acquire()?,
             };
             capture.configure(generation, request, codecs, output)?;
@@ -337,6 +351,16 @@ mod native {
             lease: &InputLease,
         ) -> Result<(), Box<dyn std::error::Error>> {
             self.capture.poll_gpu()?;
+            if self.last_counters.elapsed() >= Duration::from_secs(1) {
+                let stats = self.capture.stats()?;
+                let _ = output.try_send(Event::CaptureCounters {
+                    generation: self.generation,
+                    received: stats.received,
+                    delivered: stats.delivered,
+                    replaced: stats.replaced,
+                });
+                self.last_counters = Instant::now();
+            }
             let Some(encoder) = self.encoder.as_mut() else {
                 return Ok(());
             };
@@ -686,6 +710,7 @@ mod native {
                             }
                         }
                         if let Some(stamp) = viewer.pump()? {
+                            let at = Instant::now();
                             decoding = decoding.saturating_sub(1);
                             let fps =
                                 viewer_format.as_ref().ok_or(VideoError::Contract)?.fps as u64;
@@ -694,6 +719,8 @@ mod native {
                                 sequence: (stamp as u64 * fps).div_ceil(10_000_000),
                                 decode_us: queued.elapsed().as_micros().min(u32::MAX as u128)
                                     as u32,
+                                at,
+                                decoded: viewer.decoded_frames(),
                             })?;
                         }
                     }

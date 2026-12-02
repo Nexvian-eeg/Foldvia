@@ -209,6 +209,50 @@ async fn real_device_binding_consent_replay_revocation_and_epochs() {
             .await
             .is_err()
     );
+    let with_audio = Permissions {
+        audio: true,
+        ..permission
+    };
+    // A same-account upgrade needs its own explicit decision. Confirm that
+    // denying one request cannot revoke the original desktop admission.
+    for decision in [None, Some(with_audio)] {
+        let upgrade = api
+            .join(
+                &JoinRequest {
+                    target: JoinTarget::ManagedConfirmed {
+                        device: host.identity,
+                    },
+                    permissions: with_audio,
+                    ..request.clone()
+                },
+                now(),
+            )
+            .await
+            .unwrap();
+        let pending = SessionCredential {
+            session: upgrade.authorization.grant.session,
+            role: SessionRole::Controller,
+            secret: upgrade.relay_secret.clone(),
+        };
+        assert_ne!(pending.session, credential.session);
+        assert!(!upgrade.authorization.grant.same_account_bound);
+        assert!(matches!(
+            api.admission(&pending).await.unwrap(),
+            Admission::Pending
+        ));
+        api.decide(&host_registration.lease, &upgrade, decision)
+            .await
+            .unwrap();
+        let admission = api.admission(&pending).await.unwrap();
+        match decision {
+            Some(approved) => assert!(matches!(admission, Admission::Approved(p) if p == approved)),
+            None => assert!(matches!(admission, Admission::Denied)),
+        }
+        assert!(matches!(
+            api.admission(&credential).await.unwrap(),
+            Admission::Approved(p) if p == permission
+        ));
+    }
     let code_offer = api
         .join(
             &JoinRequest {
