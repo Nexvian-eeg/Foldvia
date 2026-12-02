@@ -22,6 +22,8 @@
 
 Windows 客户端同时发布安装包与便携版：安装包由 `src/packaging/foldvia-client.iss` 通过 Inno Setup 编译，是应用内自动更新的唯一载体；ZIP 解压后运行 `foldvia-client.exe`，不参与自动更新。安装包内为 `foldvia-client.exe` 与 `THIRD_PARTY_NOTICES.md`，不重命名构建产物。
 
+Linux x64 包采用 Ubuntu 24.04 的 GNU 工具链构建，包内 README 记录构建环境的 glibc 版本。本轮 Ubuntu CI 的运行测试不代表所有发行版或较旧 glibc 已验收；部署前核对动态加载器/系统库兼容性，其他发行版需用其环境构建或另做运行验收。
+
 ## 更新签名
 
 - 安装包使用 Ed25519 分离签名，签名文件为 `<安装包>.sig`（hex 编码）。
@@ -69,4 +71,6 @@ $version = python -c "import tomllib; print(tomllib.load(open('Cargo.toml', 'rb'
 
 ## 首次发布
 
-仓库当前没有正式 Release。首个计划版本为 `0.1.0`，发布说明应标注为公开预览版，并保留文档中尚未验收的环境边界（AV1 特定硬件、公网对称 NAT、Linux 客户端实机、长时间稳定性等）。
+2026-12-03 的官方 latest API 检查返回 404，尚无可供正式更新验收的 Release。首发版本以发布时的 Workspace 为准，发布说明应保留尚未验收的环境边界（AV1 特定硬件、公网对称 NAT、Linux 客户端实机等），并区分本机专项与真实用户部署证据。
+
+安装器修改后可执行 `pwsh -File tools/installer_smoke.ps1`。脚本从同一源码构建私有 AppId、普通用户权限的隔离包，省略自动启动项，验证非法/不可写确认、退出超时、安装、覆盖修复、文件一致性及外部资料保留，最后仅卸载该隔离身份。它不验证真实 UAC、正式安装注册项或安装后原用户自动重启；这些应在可回滚 Windows 环境中另验，不能用 lowest 包宣称通过。

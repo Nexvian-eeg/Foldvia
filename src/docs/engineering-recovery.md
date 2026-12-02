@@ -96,7 +96,7 @@ pwsh -NoProfile -File tools/gate.ps1 -Tier full -Offline -Visual1080p `
 
 按边界隔离的结果见 `resource-boundaries-native-close.log`：窗口缩放、重复 WinRT 初始化、目标创建、独立 D3D 设备创建都在预热后稳定。直接原生 `CreateFreeThreaded → CreateCaptureSession → StartCapture → session.Close → pool.Close → projected.Close → 全部 Release`，复用同一 D3D 设备且不创建 Foldvia mailbox、帧租约、GPU 完成队列，16 次仍由 443 增至 488；同进程 Foldvia 开关由 486 增至 516。显式关闭 projected device 也未消除增长。
 
-`wgc-named-handles.log` 显示增长的 Section / Mutant 使用 `{2627E361-24E2-4F14-99ED-A20D0685D8DD}_v23` 及 `_v23_0`。进程加载的 `C:\Windows\system32\nvspcap64.dll`（11.0.9.585）内含该 GUID；模块清单、哈希和最小复现源码保存在 `resource-modules.json`、`native-resource-conclusion.json`、`resource-boundaries-reproduction.rs`。证据把问题限定在本机原生采集与 NVIDIA 捕获模块的交互，未通过禁用叠加层作因果对照，不能断言 Windows 或 NVIDIA 是唯一责任方。
+`wgc-named-handles.log` 显示增长的 Section / Mutant 使用 `{2627E361-24E2-4F14-99ED-A20D0685D8DD}_v23` 及 `_v23_0`。进程加载的 `C:\Windows\system32\nvspcap64.dll`（11.0.9.585）内含该 GUID；模块清单、哈希和最小复现源码保存在 `resource-modules.json`、`native-resource-conclusion.json`、`resource-boundaries-reproduction.rs`。这些证据记录了本机采集时该模块与增长对象的关联，尚不足以建立因果关系，不能断言 Windows、NVIDIA 模块或叠加层是原因。用户后续确认未开启叠加层，新增受控对照见文末。
 
 这是仍存在的**环境级原生资源验收限制**，没有伪造为已修复。保持现有资源断言，不修改驱动、关闭用户的系统组件或向生产代码添加规避层。临时诊断函数已从测试源码移除，证据源码仅保存在忽略的验证目录。原计划追加的失败初始化/独立 GPU 编码专项未执行，不使用它们的历史结果冒充本轮通过；完整门禁已有的实际硬编、1080p、重配、恢复和进程退出证据保持有效。
 
@@ -173,3 +173,82 @@ F01–F28 中本项目、当前环境可处理的实现问题已集中修复，�
 公网双机/NAT/多网卡、物理显示延迟、其他 GPU/AV1、Linux 实机、物理音频设备变更、真实 UAC 覆盖安装及远端 Release 草稿仍需相应环境；持续音视频长稳本轮未追加，不能用既有两小时控制面结果替代。本轮完成的是源码复核、发现的项目缺陷修复及上述受影响路径验收，不声明消除了所有潜在缺陷。
 
 按项目约定从本地最新 main 创建 `codex/final-engineering-quality`，验证后提交、合并本地 main 并删除开发分支。Git 身份见 `verification/local/final-engineering/delivery.json`；不推送、发布、创建 Tag、操作生产或修改 dist。
+
+## 2026-12-03 剩余专项闭环
+
+以 `main@7890387` 为基线；原始日志、执行脚本和机器可读结果位于 `verification/local/remaining-acceptance/`。本轮复用既有有效的硬件画质、实际 actor 授权/恢复、UI 和控制面容量证据，补足长期媒体、Linux 运行及安装器失败路径，不重复两小时控制面专项。
+
+### WGC 资源与显卡边界
+
+- 原断言复测仍 FAIL：12 次启停，预热后句柄 **435 → 460**，保留原 `+16` 上限和退出码 101（`wgc-repeat.log`）。
+- 原生最小复现的 32 次 `CreateFreeThreaded → StartCapture → Close → Release` 不使用 Foldvia mailbox、帧租约或 GPU 完成队列。全部关闭后等待 60 秒，句柄 **404 → 530 → 524**，排除了仅需短暂等待的解释（`wgc-quiescence.log`）。
+- 单次 WinRT 初始化保持整个线程生命周期的对照仍为 **392 → 544 → 532**（关闭后 60 秒），没有支持把应用初始化改为常驻租约的证据（`wgc-runtime-lifetime.log`）。两个临时诊断函数均已撤回，复现源码另存于证据目录。
+- 排除同进程自产窗口和其 D3D 绘制器后，直接使用生产显示器采集入口，16 次关闭采样仍为 **282 → 312 → 306**（关闭后 60 秒），约每轮增加两个句柄（`wgc-display-resources.log`）。该诊断只记录现象，其退出 0 不代表资源验收通过；临时函数已撤回。
+- 用户确认未开启 NVIDIA 游戏内叠加层。本次实际采集进程仍加载 `nvspcap64.dll 11.0.9.585`（`active-capture-modules.json`）；模块存在不等于功能开启，也不证明它单独导致增长。当前责任边界仍是本机原生采集链路，未定位到具体 OS/驱动组件。
+- WGC 使用 Windows 的通用 D3D 设备接口，并不要求 NVIDIA；AMD、Intel 沿用同一采集实现。硬件编码器通过系统 MFT 能力协商，各厂商物理设备仍需实际验收。没有新增厂商专用采集、驱动开关或资源缓存规避层。[Microsoft 接口说明](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.direct3d11captureframepool.createfreethreaded)
+- 独立显卡选择专项通过；显示枚举从资源断言中独立为可单独执行的用例，避免前一项 FAIL 隐藏后一项结果。当前唯一附加显示为 2560×1600，WGC GPU 帧尺寸验证通过（`wgc-adapters.log`、`wgc-displays.log`），没有读回或保存桌面像素。原组合用例仍保留资源断言。
+
+继续定位资源增长需要另一套 Windows/驱动或 GPU 的受控对照：运行同一原生复现与原 12/64 次启停检查，保留每轮句柄、关闭后静置采样、模块及驱动版本。原生与 Foldvia 两侧同时比较；找到差异后再验证有针对性的修复，保持原阈值。当前没有已验证有效的应用层修复，不能把此项写为 PASS。
+
+### 跨平台与网络
+
+- Linux 文件重命名此前直接返回 Unsupported。现用 `renameat2(RENAME_NOREPLACE)` 原子拒绝覆盖，支持文件与目录，不采用“先判断存在、再 rename”的竞态方案。libc 与 tempfile 均已在锁文件中，不新增依赖版本。
+- Windows 执行了 Linux 目标的 platform 全目标编译检查；随后使用临时开发分支在 GitHub Ubuntu 24.04 runner 实际运行 **127 项测试，零失败**，包括禁止覆盖重命名、授权、双平面套接字、文件取消/预检和服务器崩溃恢复。Linux Release 服务端构建通过。原始日志 `linux-ci.log`；[CI 运行](https://github.com/Nexvian-eeg/Foldvia/actions/runs/46943116579)，源提交 `08cbe26`。
+- CI 临时跳过了已在本机验收的 Windows job，仅运行 Linux；这些分支专用条件在交付前撤回。常规 Linux CI 保留新增测试覆盖，不改变日常发布触发策略。
+- platform 的 Linux 专属代码另外通过目标平台全目标 Clippy（`linux-platform-clippy.log`），常规 Linux CI 也将 platform 加入 Clippy 检查。
+- 本机固定中继弱网、后台直连升级、四会话共享 QoS 三组矩阵均通过（`relay-matrix.log`、`upgrade-matrix.log`、`shared-qos.log`）。整形器、期限、门限和所有承载范围均不变。公网双机、运营商 NAT 和实际多网卡仍需相应网络环境，不能由环回/整形夹具代替。
+
+### 安装与更新
+
+- Setup 原先忽略确认标志写入失败，且等待客户端互斥量超时后仍继续安装。现有更新标志但 token/路径无效、无法写入确认或退出等待超时，一律中止；普通手动安装入口保留。
+- `tools/installer_smoke.ps1` 从同一 Inno 源码生成私有 AppId、lowest 权限、无自动启动项的隔离包。实际验证缺失 token、错误路径、不可写确认、客户端仍在运行四种拒绝，以及正常安装、确认后覆盖修复、EXE 哈希/版本、外部资料保留及隔离卸载。它不改变真实安装身份。
+- 同一目录连续执行安装夹具两轮均通过（`installer-repeat-first-evidence/`、`installer-repeat-second.log`），仅清理其自有旧确认文件，不留安装注册项。真实 HKLM 安装仍为原位置与版本。
+- 当前已有 `C:\Program Files\Foldvia` 的安装，本轮不覆盖该安装或其资料。真实 UAC、取消 UAC、正式身份覆盖、失败恢复及普通用户自动重启仍需可回滚 Windows 环境和人工操作，不能由 lowest 夹具代替。
+- 断点续传严格检查 Content-Range 覆盖完整剩余包，拒绝倒置、截短或总长不符的声明；签名、HTTPS、仓库/平台、响应和文件限制均保留，真实下载/取消/验签行为由现有更新回归覆盖。
+- 最终正式权限 Inno 包已编译；其自有副本用进程内一次性测试密钥签名，实际验证正确签名接受、错误版本/包篡改拒绝，以及更新器编译期信任根拒绝该测试密钥（`package-signature-results.json`）。没有使用正式发布私钥或创建私钥文件，也没有将测试签名放进正式产物目录。此前含临时私钥目录递归清理的命令被自动审批以 `blocked by policy` 整体拒绝；安全替代流程已完成，未重试该清理动作。
+- 最终客户端 PE 导入表检查未发现缺失的非系统 DLL（`package-imports.json`）；本机安装夹具已验证实际包内 EXE/版本。这不能替代干净 Windows 的动态组件与系统版本兼容验收。
+- 官方 latest API 本次返回 404（`official-release-response.json`），尚无正式最新资产可验证官方来源的下载到安装全过程。复验需发布方准备合法签名的较新正式版本，依次检查取消 UAC 后原客户端保持运行、批准后确认 token、正常退出再覆盖、配置/身份保留及原用户重启；不得为验收关闭校验或改用未受信任的包。
+
+### 连续音视频及最终交付证据
+
+连续媒体专项复用既有真实 Relay/QUIC/Noise、WGC/H.264、WASAPI、文件/文本与可见性夹具，额外保持 7200 秒。每 30 秒检查呈现前进、视频代次不变和同一个音频观察器识别的自产 997 Hz 信号；诊断轨迹有界。独立音源只延长其明确的运行上限，既有短用例期限不变。
+
+首次启动的两份 FAIL 均保留：`r1-*` 由启动器 SW_HIDE 隐藏首个自有采集窗口；改用仅隐藏控制台的 CreateNoWindow。`r2-*` 因夹具重复建立进程音频观察器而在 WASAPI 初始化失败；改为复用原观察器的原子计数，没有增加第二条捕获链路。这些不冒充产品长稳通过或不明原因重跑。
+
+本轮一次标准门禁为 **200 通过、0 失败、29 默认忽略，33 套件**（`standard/gate.json`）。之后仅补独立 Windows 显示枚举及清理诊断源码，按影响范围增量验证；不再次全量重跑。
+
+最终连续媒体专项 **PASS**：实际保持 **7200 秒**，整个测试进程 **7222.940 秒、退出码 0**，关闭及原生退出均完成。238 个约 30 秒检查点的视频代次始终为 6，逐段呈现前进，每段识别自产声音 **2959–3022 包**，累计识别 **721,812 包**；最终应用呈现计数 **430,073**，主机编码 **430,420 帧**，累计 UDP 队列溢出与路径发送失败均为 0。原始 `soak.stdout`、`soak-result.json`、完整原生 UTF-8 报告 `soak-media-report.json` 和摘要 `soak-summary.json` 均保留。基础报告的 `presented` 是保持前恢复快照；长稳末值取 `viewer_trace` 尾项，不混用。
+
+实际采集从 **940×590** 调整至 **1160×710**，H.264、60 fps 配置、固定本机中继；文件名中的 1920×1080 是请求上限，**不是两小时 1080p 验收**。本例覆盖同一授权媒体会话的采集、编码、加密传输、解码呈现、系统声音和真实播放信号；不等于两小时独立视觉编号识别、Slint/actor 整机双机长稳、物理音画同步或无间断逐样本音质验收。
+
+240 次资源采样全部确认音源存活，最大间隔 **30.662 秒**，没有系统长时间挂起凑满时长。进程句柄范围 **946–978**，私有内存范围 **163.65–172.71 MiB**。第 5–10 分钟与最后 5 分钟的中位数：句柄 **956 → 966**、私有内存 **167.95 → 170.71 MiB**、工作集 **114.14 → 117.05 MiB**。记录这些运行差值，不将两小时样本外推为无限期资源上界，也不覆盖前述反复启停 FAIL；未测 GPU 驻留内存。
+
+长稳结束后的 Release 真实客户端 100% UI 冒烟通过，截图已检查，正常退出且无 stderr（`ui-final/`、`ui-final.log`）。`codec-probe.log` 的后续探测也正常退出：NVIDIA H.264 配置接受，Intel AV1 配置返回 0x80004005。本探测明确 `frames_encoded=0`，不是 AV1 端到端通过；H.264 的实际编码/呈现由上述长稳证明。最终格式、全目标 Release Clippy、Linux platform 目标 Clippy、Release Workspace 构建、正式权限安装包编译及安装夹具均通过。
+
+### 本轮代码规模
+
+相对本轮起点 `7890387`，按物理行（含空行/注释）分开计算；文件内测试和仅由测试模块引用的 WGC benchmark 不算生产代码。明细见 `size.json`。
+
+| 范围 | 净变化 |
+| --- | ---: |
+| Rust 生产实现 | +27 |
+| Rust 回归、长稳夹具和示例 | +147 |
+| Inno 安装器 | +6 |
+| 独立安装验收脚本 | +73 |
+
+以上代码合计净增 253 行，文档、Cargo 清单/锁文件和 CI 配置另计。生产增量来自 Linux 原子重命名；续传校验在原解析入口收紧，安装器在原交接入口拒绝失败，没有新增恢复器、捕获缓存或重复状态层。长稳复用已有端到端夹具和唯一声音观察器；三个临时原生诊断均已删除，不进入产品或日常测试体系。没有仅为减少行数合并不同职责，或删除仍有价值的断言。
+
+### 外部验收方法
+
+| 事项 | 当前限制及闭环方式 |
+| --- | --- |
+| WGC 反复启停资源 | 本机原生对照也增长，尚无有效应用层修复。换一套 Windows/驱动或 GPU，按上文同源复现、原阈值与静置采样对照，不能以关闭未开启的叠加层作为前提。 |
+| 公网与真实网络移动 | 需两台独立设备及不同网络，覆盖双向 IPv4/IPv6、受限/对称 NAT、中继到直连及失效降级、接口/地址变化和服务重启；记录实际可靠/媒体路径、重新授权、文件无重复及媒体恢复。使用 handoff 中现有授权/路径验收入口。 |
+| 物理音频与跨机同步 | 需实际切换默认设备、热插拔和两机独立音频时钟；检查声音失败提示、视频/键鼠/文件继续、授权内重试与撤销、长时漂移和主观同步。本机音源识别不能证明这些指标。 |
+| 其他 GPU、AV1、显示热插拔 | 需对应硬件；先运行 codec_probe，再验两端实际 Av1 状态与编码/显示计数、源尺寸变化、热插拔/跨适配器和整个进程正常退出。没有设备时不伪报支持已验收。 |
+| Linux 部署与客户端 | Ubuntu runner 已完成服务运行测试；其他发行版需核对 GNU libc/加载器，再运行本机服务端授权、文件、重启测试。Linux 物理桌面/音频/GPU 客户端不由服务端 CI 证明。 |
+| 正式更新与 UAC | 需可回滚 Windows 和合法签名的较新正式 Release；检查拒绝 UAC 时原客户端存活、接受后 token/互斥量交接、正式身份覆盖、设置/凭据保留及原用户重启。当前 latest 为 404，lowest 私有夹具只证明上述失败与文件替换路径。 |
+
+这些边界不阻塞已完成的源码修复与交付；独立光标、运行中切源、窗口选择 UI 等已有功能待办仍按 handoff 管理，不把未实现功能写成外部环境验收通过。
+
+本轮按仓库约定将验收代码合并本地 main，删除本地与远端临时验收分支；最终 Git 身份见 `verification/local/remaining-acceptance/delivery.json`。远端分支仅用于 Ubuntu 验收，不创建版本 Tag、Release，不操作生产或 dist；用户原有 AGENTS.md 修改保持未提交。

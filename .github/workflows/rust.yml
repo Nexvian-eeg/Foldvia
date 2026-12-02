@@ -1,7 +1,7 @@
 name: Rust architecture checks
 on:
   push:
-    branches: [main, codex/remaining-acceptance]
+    branches: [main]
     paths: ['src/**', 'assets/**', '.github/workflows/rust.yml']
   pull_request:
     paths: ['src/**', 'assets/**', '.github/workflows/rust.yml']
@@ -12,7 +12,6 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/codex/remaining-acceptance'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -62,7 +61,7 @@ jobs:
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.100.0 --profile minimal --component clippy
       - name: Check server and shared layers
-        run: cargo clippy --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol --all-targets -- -D warnings
+        run: cargo clippy --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol -p foldvia-platform --all-targets -- -D warnings
       - name: Test server security and transport
         run: cargo test --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol -p foldvia-platform --lib
       - name: Test authorization and real dual-plane sockets

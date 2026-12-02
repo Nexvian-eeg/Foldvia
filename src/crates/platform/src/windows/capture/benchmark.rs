@@ -332,6 +332,18 @@ fn actual_wgc_repeated_lifecycle_and_displays() {
         *handle_samples.last().unwrap() <= handle_samples[0] + 16,
         "capture handles grew across {cycles} cycles: {handle_samples:?}"
     );
+    save(
+        "wgc-lifecycle.json",
+        &serde_json::json!({"cycles":cycles,"process_handle_samples_after_warmup":handle_samples,"shutdown_with_held_frame_verified":true}),
+    );
+    actual_wgc_attached_displays();
+}
+
+#[test]
+#[ignore = "independent WGC frames on every attached display; no CPU pixel readback"]
+fn actual_wgc_attached_displays() {
+    let _timer = crate::RealtimeScheduling::acquire().unwrap();
+    let window = TestWindow::new();
     let mut outputs = Vec::new();
     for display in displays().unwrap() {
         let mut capture = WgcCapture::open(
@@ -354,8 +366,8 @@ fn actual_wgc_repeated_lifecycle_and_displays() {
     assert!(!outputs.is_empty());
     let hardware=adapters().unwrap().into_iter().map(|a|serde_json::json!({"name":a.name,"vendor":a.vendor,"device":a.device,"dedicated_bytes":a.dedicated_bytes})).collect::<Vec<_>>();
     save(
-        "wgc-lifecycle.json",
-        &serde_json::json!({"scope":"real own window, repeated resize/open/stop and every physically attached display; no desktop pixels read back", "cycles":cycles,"process_handle_samples_after_warmup":handle_samples,"displays":outputs,"hardware_adapters":hardware,"shutdown_with_held_frame_verified":true}),
+        "wgc-displays.json",
+        &serde_json::json!({"scope":"WGC frame dimensions on every attached display; no desktop pixels read back", "displays":outputs,"hardware_adapters":hardware}),
     );
 }
 
