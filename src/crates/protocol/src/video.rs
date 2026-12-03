@@ -107,6 +107,7 @@ impl VideoFormat {
 pub enum VideoControl {
     Capabilities {
         decoders: Vec<VideoCodec>,
+        cursors: Vec<CursorShape>,
     },
     RejectFormat {
         generation: u32,
@@ -141,7 +142,21 @@ pub enum VideoControl {
         blocked: Option<crate::input::InputBlockReason>,
     },
     Start(VideoRequest),
-    Format(VideoFormat),
+    /// Revisions bind each format to the viewer constraints it answers. Source
+    /// changes and resizing can race a newer request on the other endpoint.
+    Configure {
+        revision: u64,
+        request: VideoRequest,
+    },
+    Format {
+        revision: u64,
+        format: VideoFormat,
+    },
+    Cursor {
+        generation: u32,
+        state: CursorState,
+    },
+    CursorFallback,
     Ready {
         generation: u32,
     },
@@ -155,6 +170,36 @@ pub enum VideoControl {
         generation: u32,
         bitrate: u32,
     },
+}
+
+/// Standard semantic shapes use the viewer's native, theme-aware cursor. Custom
+/// cursors retain WGC composition instead of losing pixels or animation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CursorShape {
+    #[default]
+    Embedded,
+    Hidden,
+    Arrow,
+    Text,
+    Crosshair,
+    Hand,
+    Wait,
+    Progress,
+    Help,
+    NotAllowed,
+    Move,
+    ResizeHorizontal,
+    ResizeVertical,
+    ResizeNortheast,
+    ResizeNorthwest,
+    UpArrow,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CursorState {
+    pub shape: CursorShape,
+    pub position: Option<crate::input::Point>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

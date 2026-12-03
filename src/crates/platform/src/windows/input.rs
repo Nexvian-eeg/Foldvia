@@ -146,7 +146,7 @@ impl Drop for Dpi {
         }
     }
 }
-fn bounds(target: CaptureTarget) -> Result<RECT, PlatformError> {
+pub(super) fn bounds(target: CaptureTarget) -> Result<RECT, PlatformError> {
     match target {
         CaptureTarget::Display(id) => {
             let d = displays()

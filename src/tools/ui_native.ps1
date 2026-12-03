@@ -29,6 +29,7 @@ public static class UiSmoke {
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -42,8 +43,25 @@ public static class UiSmoke {
   [DllImport("user32.dll", EntryPoint="GetWindowThreadProcessId")] public static extern uint Pid(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr h);
+  delegate bool MonitorProc(IntPtr monitor,IntPtr dc,IntPtr bounds,IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc,IntPtr clip,MonitorProc callback,IntPtr data);
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  public static int CaptureChoiceIndex(IntPtr target) {
+    int index=1; bool found=false;
+    if(!EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,(m,d,r,l)=>{index++;return true;},IntPtr.Zero)) throw new InvalidOperationException("Monitor enumeration failed");
+    EnumWindows((h,l)=>{
+      int length=GetWindowTextLength(h); uint owner;
+      if(!IsWindowVisible(h)||length<=0||length>4096||Pid(h,out owner)==0) return true;
+      var title=new System.Text.StringBuilder(length+1); if(GetWindowText(h,title,length+1)<=0) return true;
+      if(h==target){found=true;return false;}
+      index++; return true;
+    },IntPtr.Zero);
+    if(!found&&target!=IntPtr.Zero)throw new InvalidOperationException("Owned source window missing from catalog");
+    return index;
+  }
+  public static int CaptureChoiceCount(){return CaptureChoiceIndex(IntPtr.Zero);}
   public static void Init(){ SetProcessDpiAwarenessContext((IntPtr)(-4)); }
   public static double Scale(IntPtr h){ return LogicalScale > 0 ? LogicalScale : GetDpiForWindow(h)/96.0; }
   public static string Size(IntPtr h){ RECT r; GetWindowRect(h,out r); return (r.Right-r.Left) + "x" + (r.Bottom-r.Top); }
@@ -132,11 +150,18 @@ public static class UiSmoke {
       throw new InvalidOperationException("Owned client Unicode input failed");
     System.Threading.Thread.Sleep(200);
   }
-  public static IntPtr Find(uint pid){
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessage(string name);
+  public static IntPtr Tray(uint pid){
+    IntPtr found=IntPtr.Zero;
+    EnumWindows((h,l)=>{uint owner;Pid(h,out owner);var name=new System.Text.StringBuilder(128);GetClassName(h,name,128);if(owner==pid && name.ToString()=="FoldviaTray"){found=h;return false;}return true;},IntPtr.Zero);
+    return found;
+  }
+  public static IntPtr Find(uint pid){ return Find(pid,true); }
+  public static IntPtr Find(uint pid,bool requireVisible){
     IntPtr found = IntPtr.Zero;
     EnumWindows((h,l) => {
       uint p; Pid(h, out p);
-      if (p != pid || !IsWindowVisible(h)) return true;
+      if (p != pid || (requireVisible && !IsWindowVisible(h))) return true;
       RECT r; if (!GetWindowRect(h, out r)) return true;
       if (r.Right-r.Left < 400 || r.Bottom-r.Top < 300) return true;
       var cls = new System.Text.StringBuilder(256); GetClassName(h, cls, 256);
@@ -149,3 +174,17 @@ public static class UiSmoke {
 }
 '@
 [UiSmoke]::Init()
+
+function Close-UiClient($Client, [IntPtr]$Window) {
+    $Client.Refresh()
+    if (-not $Client.HasExited) {
+        $windowOwner = [uint32]0
+        [UiSmoke]::Pid($Window, [ref]$windowOwner) | Out-Null
+        if ($windowOwner -ne $Client.Id) { throw 'Cannot close a window not owned by the test client' }
+        if (-not [UiSmoke]::PostMessage($Window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'Cannot request client close' }
+        # The app budgets 3 seconds for actor shutdown and 2 for its runtime.
+        if (-not $Client.WaitForExit(10000)) { throw 'Client did not exit normally within 10 seconds' }
+    }
+    if ($Client.ExitCode -ne 0) { throw "Client exited with code $($Client.ExitCode)" }
+    Write-Output 'ok: client closed normally with exit code 0'
+}

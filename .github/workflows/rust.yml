@@ -8,10 +8,17 @@ on:
   schedule:
     - cron: '0 18 * * 0'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to validate
+        type: choice
+        default: all
+        options: [all, windows, linux-server]
 permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'linux-server'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -49,6 +56,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo bench -p foldvia-server --locked --bench network_matrix
   linux-server:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:
@@ -66,5 +74,7 @@ jobs:
         run: cargo test --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol -p foldvia-platform --lib
       - name: Test authorization and real dual-plane sockets
         run: cargo test --locked -p foldvia-server --test device_authorization --test dual_plane --test file_preflight --test file_cancellation --test server_restart
+      - name: Test portable persisted preferences
+        run: cargo test --locked -p foldvia-core --test preferences
       - name: Build Linux release server
         run: cargo build --locked --release -p foldvia-server

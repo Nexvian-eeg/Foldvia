@@ -3,7 +3,7 @@ members = ["crates/protocol", "crates/core", "crates/transport", "crates/media",
 resolver = "3"
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 publish = false
@@ -36,7 +36,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 slint = { version = "1.14", default-features = false, features = ["std", "backend-winit", "renderer-software", "raw-window-handle-06", "compat-1-2"] }
 slint-build = "1.14"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "system-proxy"] }
 chacha20poly1305 = "0.10"
 hkdf = "0.12"
 reed-solomon-erasure = "6"

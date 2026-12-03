@@ -75,6 +75,7 @@ pub enum Command {
     },
 }
 pub enum FileAction {
+    UploadToDesktop { local: PathBuf },
     Metadata(FileCommand),
     Upload { local: PathBuf, remote: String },
     Download { remote: String, local: PathBuf },

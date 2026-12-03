@@ -1,5 +1,5 @@
 //! Foldvia 桌面客户端界面：视图与意图提交，不持有连接、认证或传输状态。
-import { ScrollView, ListView } from "std-widgets.slint";
+import { ScrollView, ListView, ComboBox } from "std-widgets.slint";
 
 export struct DeviceItem { id: string, name: string, online: bool, local: bool }
 export struct PendingItem { id: string, title: string, permissions: string, control: bool, files: bool, clipboard: bool, audio: bool }
@@ -1070,6 +1070,11 @@ export component MainWindow inherits Window {
     in-out property <bool> device-local;
     in-out property <bool> device-confirm-remove: false;
 
+    in-out property <bool> close-to-tray: false;
+    in-out property <bool> startup-enabled: false;
+    in-out property <bool> background-supported: false;
+    callback toggle-startup(bool);
+    callback exit-application();
     callback save-preference(string, bool);
     callback save-display(int);
     callback apply-connection(bool, bool, string);
@@ -3226,7 +3231,7 @@ export component MainWindow inherits Window {
                                                 padding-left: 12px;
                                                 padding-right: 8px;
                                                 spacing: 6px;
-                                                SettingsHeading { text: "共享显示器"; horizontal-stretch: 1; }
+                                                SettingsHeading { text: "共享画面"; horizontal-stretch: 1; }
                                                 AppButton {
                                                     link: true;
                                                     text: "刷新";
@@ -3234,31 +3239,16 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        Rectangle {
+                                        ComboBox {
                                             height: 34px;
-                                            clip: true;
-                                            // 多屏时可横向拖动，避免后面的显示器 chip 被裁掉后无法选中。
-                                            display-flicker := Flickable {
-                                                width: parent.width;
-                                                height: parent.height;
-                                                interactive: true;
-                                                viewport-width: display-chips.preferred-width;
-                                                display-chips := HorizontalLayout {
-                                                    spacing: 6px;
-                                                    alignment: start;
-                                                    for label[index] in root.display-labels: Chip {
-                                                        text: label;
-                                                        selected: root.display-index == index;
-                                                        clicked => {
-                                                            root.display-index = index;
-                                                            root.save-display(index);
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            horizontal-stretch: 1;
+                                            model: root.display-labels;
+                                            current-index <=> root.display-index;
+                                            accessible-label: "共享画面";
+                                            selected => { root.save-display(root.display-index); }
                                         }
                                         Text {
-                                            text: "默认跟随主屏，仅影响新的共享会话。";
+                                            text: "保存后切换本机正在共享的画面；重启后需重新选择窗口。\n已授权文件时，可向远端画面拖入一个文件发送至远端桌面，不覆盖同名文件。";
                                             font-size: Theme.font-caption;
                                             color: Theme.muted;
                                         }
@@ -3281,6 +3271,28 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
+                                if root.settings-tab == 0 && root.background-supported: Card {
+                                    VerticalLayout {
+                                        padding: 14px;
+                                        if root.background-supported: VerticalLayout {
+                                            spacing: 0px;
+                                            SettingsHeadingBar { text: "启动与后台"; }
+                                            SettingRow {
+                                                title: "登录 Windows 时启动";
+                                                description: "仅为当前用户启动，可在 Windows 启动应用中管理。";
+                                                checked <=> root.startup-enabled;
+                                                toggled => { root.toggle-startup(root.startup-enabled); }
+                                            }
+                                            SettingRow {
+                                                title: "关闭窗口后留在托盘";
+                                                description: "保持连接与远程服务；从托盘菜单选择退出可完全关闭。";
+                                                checked <=> root.close-to-tray;
+                                                toggled => { root.save-preference("close-to-tray", root.close-to-tray); }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if root.settings-tab == 1: Card {
                                     horizontal-stretch: 1;
                                     VerticalLayout {
@@ -3288,7 +3300,7 @@ export component MainWindow inherits Window {
                                         spacing: 0px;
                                         SettingsHeadingBar { text: "画面质量"; }
                                         Text {
-                                            text: "仅用于本机发起的新会话；预设会立即应用，实际码率随网络自适应。";
+                                            text: "应用到本机正在观看的会话及新连接；实际码率随网络自适应。";
                                             font-size: Theme.font-caption;
                                             color: Theme.muted;
                                         }
@@ -3621,6 +3633,7 @@ export component MainWindow inherits Window {
                                                     }
                                                 }
                                                 Rectangle { horizontal-stretch: 1; }
+                                                AppButton { text: "退出 Foldvia"; clicked => { root.exit-application(); } }
                                             }
                                             Text {
                                                 text: "折叠距离，自由连接。 · Fold the Distance.";

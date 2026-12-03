@@ -1970,7 +1970,9 @@ async fn desktop_control_reauthorizes_after_network_loss_and_stops_on_video_stop
         .await
         .unwrap()
         .unwrap();
-        assert!(matches!(request, VideoControl::Capabilities {decoders} if !decoders.is_empty()));
+        assert!(
+            matches!(request, VideoControl::Capabilities {decoders, cursors} if !decoders.is_empty() && !cursors.is_empty())
+        );
         let request = tokio::time::timeout(
             Duration::from_secs(3),
             control.receiver.receive_json::<VideoControl>(),

@@ -415,6 +415,7 @@ async fn run(audio: bool) {
             gate,
             status,
             video::Runtime {
+                updates: None,
                 services: input_service.clone(),
                 commands: None,
                 notices: None,
@@ -877,6 +878,7 @@ fn hosted_video(
         gate,
         status,
         video::Runtime {
+            updates: None,
             services: video::Services::default(),
             commands: Some(receiver),
             notices: None,

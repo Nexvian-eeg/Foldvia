@@ -3,7 +3,7 @@
 Foldvia 折距 使用以下第三方 Rust crate。各 crate 的版权与许可归其作者所有，
 完整许可文本随对应 crate 源码分发；本项目不重新许可这些组件。
 
-由 `src/Cargo.lock` 生成，共 740 个第三方包。重新生成：
+由 `src/Cargo.lock` 生成，共 743 个第三方包。重新生成：
 
 ```sh
 cd src && python tools/third_party_notices.py
@@ -633,6 +633,8 @@ cd src && python tools/third_party_notices.py
 - `syn` 2.0.119 — <https://github.com/dtolnay/syn>
 - `syn` 3.0.10 — <https://github.com/dtolnay/syn>
 - `sys-locale` 0.3.2 — <https://github.com/1Password/sys-locale>
+- `system-configuration` 0.7.0 — <https://github.com/mullvad/system-configuration-rs>
+- `system-configuration-sys` 0.6.0 — <https://github.com/mullvad/system-configuration-rs>
 - `tar` 0.4.46 — <https://github.com/composefs/tar-rs>
 - `target-features` 0.1.6 — <https://github.com/calebzulawski/target-features>
 - `tempfile` 3.27.0 — <https://github.com/Stebalien/tempfile>
@@ -685,6 +687,7 @@ cd src && python tools/third_party_notices.py
 - `windows-interface` 0.59.3 — <https://github.com/microsoft/windows-rs>
 - `windows-link` 0.2.1 — <https://github.com/microsoft/windows-rs>
 - `windows-numerics` 0.3.1 — <https://github.com/microsoft/windows-rs>
+- `windows-registry` 0.6.1 — <https://github.com/microsoft/windows-rs>
 - `windows-result` 0.4.1 — <https://github.com/microsoft/windows-rs>
 - `windows-strings` 0.5.1 — <https://github.com/microsoft/windows-rs>
 - `windows-sys` 0.48.0 — <https://github.com/microsoft/windows-rs>

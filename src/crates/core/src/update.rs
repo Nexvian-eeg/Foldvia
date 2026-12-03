@@ -17,7 +17,7 @@ use thiserror::Error;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::{mpsc, oneshot, watch},
-    task::{AbortHandle, JoinSet},
+    task::JoinSet,
 };
 
 pub const REPOSITORY: &str = "Nexvian-eeg/Foldvia";
@@ -1119,7 +1119,6 @@ fn start_with(
             views,
             requests,
             jobs: JoinSet::new(),
-            task: None,
             release: None,
             assets: None,
             progress: Arc::new(Progress::default()),
@@ -1141,7 +1140,6 @@ struct Service {
     views: watch::Sender<UpdateView>,
     requests: mpsc::Receiver<Request>,
     jobs: JoinSet<Event>,
-    task: Option<AbortHandle>,
     release: Option<ReleaseInfo>,
     assets: Option<InstallerAssets>,
     progress: Arc<Progress>,
@@ -1179,7 +1177,6 @@ impl Service {
                     }
                 },
                 Some(result) = self.jobs.join_next(), if !self.jobs.is_empty() => {
-                    self.task = None;
                     match result {
                         Ok(event) => self.event(&client, event),
                         Err(error) if !error.is_cancelled() => {
@@ -1201,7 +1198,7 @@ impl Service {
                     }
                     if automatic_deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                         automatic_deadline = None;
-                        if self.automatic && self.task.is_none() {
+                        if self.automatic && self.jobs.is_empty() {
                             self.check(&client, false);
                             self.publish();
                         }
@@ -1217,16 +1214,15 @@ impl Service {
     }
 
     fn abort_tasks(&mut self) {
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+        // An aborted task still owns its slot until JoinSet reaps it. Reusing
+        // the slot sooner lets its late completion overwrite a newer attempt.
         self.jobs.abort_all();
     }
 
     fn command(&mut self, client: &reqwest::Client, request: Request) {
         match request {
             Request::Check { manual } => {
-                if self.task.is_some() {
+                if !self.jobs.is_empty() {
                     if manual {
                         self.view.message = "已有更新任务正在进行。".into();
                         self.publish();
@@ -1275,7 +1271,7 @@ impl Service {
         let endpoints = self.endpoints.clone();
         let source = self.view.source;
         let current = self.current.clone();
-        let task = self.jobs.spawn(async move {
+        self.jobs.spawn(async move {
             match check(&client, &endpoints, source, &current).await {
                 Ok(Outcome::UpToDate { route }) => Event::UpToDate { route },
                 Ok(Outcome::Available(checked)) => Event::Checked { checked, manual },
@@ -1286,7 +1282,6 @@ impl Service {
                 },
             }
         });
-        self.task = Some(task);
         self.publish();
     }
 
@@ -1297,7 +1292,7 @@ impl Service {
             self.publish();
             return;
         };
-        if self.task.is_some() {
+        if !self.jobs.is_empty() {
             self.view.message = "已有更新任务正在进行。".into();
             self.publish();
             return;
@@ -1315,7 +1310,7 @@ impl Service {
         let directory = self.root.join("updates").join(release.version.to_string());
         let progress = self.progress.clone();
         let keys = self.keys.clone();
-        let task = self.jobs.spawn(async move {
+        self.jobs.spawn(async move {
             let job = DownloadJob {
                 client: &client,
                 endpoints: &endpoints,
@@ -1327,7 +1322,6 @@ impl Service {
             };
             Event::Downloaded(download(&job, source).await)
         });
-        self.task = Some(task);
         self.publish();
     }
 
@@ -1403,7 +1397,7 @@ impl Service {
                 }
             },
         }
-        if auto_download && self.task.is_none() {
+        if auto_download && self.jobs.is_empty() {
             self.begin_download(client);
         }
     }
@@ -1993,6 +1987,66 @@ mod tests {
         assert!(handle.check(true));
         wait_for(&views, |view| view.phase == Phase::UpToDate).await;
         assert!(handle.shutdown().await);
+    }
+
+    #[tokio::test]
+    async fn cancelled_download_releases_its_slot_only_after_completion() {
+        let fixture = package_fixture("9.9.9", b"MZ-owned-package".to_vec(), None).await;
+        let client = http_client(false).unwrap();
+        let Outcome::Available(checked) = check(
+            &client,
+            &fixture.endpoints,
+            UpdateSource::GitHub,
+            &semver::Version::new(0, 1, 0),
+        )
+        .await
+        .unwrap() else {
+            panic!("expected a release")
+        };
+        let root = tempfile::tempdir().unwrap();
+        let view = UpdateView {
+            source: UpdateSource::GitHub,
+            current: "0.1.0".into(),
+            phase: Phase::Available,
+            message: String::new(),
+            route: None,
+            release: None,
+            progress: 0.0,
+            downloaded: None,
+            sha256: None,
+        };
+        let mut service = Service {
+            root: root.path().to_path_buf(),
+            endpoints: fixture.endpoints,
+            https_only: false,
+            keys: vec![test_public_key()],
+            current: semver::Version::new(0, 1, 0),
+            automatic: false,
+            views: watch::channel(view.clone()).0,
+            view,
+            requests: mpsc::channel(8).1,
+            jobs: JoinSet::new(),
+            release: Some(checked.release),
+            assets: checked.assets,
+            progress: Arc::new(Progress::default()),
+            last_reported: -1.0,
+        };
+        service.command(&client, Request::Download);
+        assert_eq!(service.jobs.len(), 1);
+        service.command(&client, Request::Cancel);
+        // No yield: cancellation has been requested but the old worker has not
+        // exited. A new check must not overlap it or consume its completion.
+        service.command(&client, Request::Check { manual: true });
+        assert_eq!(
+            service.jobs.len(),
+            1,
+            "cancelled download still owns its slot"
+        );
+        assert_eq!(service.view.phase, Phase::Available);
+        assert!(matches!(service.jobs.join_next().await, Some(Err(error)) if error.is_cancelled()));
+        service.command(&client, Request::Check { manual: true });
+        assert_eq!(service.jobs.len(), 1);
+        assert_eq!(service.view.phase, Phase::Checking);
     }
 
     #[tokio::test]

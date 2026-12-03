@@ -154,6 +154,7 @@ pub enum ViewState {
     Closed,
 }
 pub struct VideoPresenter {
+    cursor: Option<super::cursor::Overlay>,
     decoder: D3dDecoder,
     chain: IDXGISwapChain2,
     latency: LatencyHandle,
@@ -225,6 +226,7 @@ impl VideoPresenter {
             let _ = ShowWindow(window.handle, SW_SHOW);
         }
         Ok(Self {
+            cursor: super::cursor::Overlay::open(window.handle).ok(),
             decoder,
             window,
             chain,
@@ -291,7 +293,56 @@ impl VideoPresenter {
             )?;
             self.size = size;
         }
+        if let Some(cursor) = &mut self.cursor
+            && let Err(error) =
+                cursor.refresh(self.window.handle, (self.config.width, self.config.height))
+        {
+            eprintln!("Foldvia cursor overlay disabled: {error}");
+            self.cursor = None;
+            self.window.input.borrow_mut().cursor = foldvia_protocol::video::CursorShape::Embedded;
+        }
         Ok(ViewState::Visible)
+    }
+    /// False requests exact WGC composition for an image the local overlay
+    /// cannot represent. Cursor redraw never enters the decoded-frame counter.
+    pub fn cursor(
+        &mut self,
+        state: foldvia_protocol::video::CursorState,
+    ) -> Result<bool, VideoError> {
+        let supported = match &mut self.cursor {
+            Some(cursor) => cursor.set(state)?,
+            None => false,
+        };
+        self.window.input.borrow_mut().cursor = if supported {
+            state.shape
+        } else {
+            foldvia_protocol::video::CursorShape::Embedded
+        };
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_ok()
+            && unsafe { WindowFromPoint(point) } == self.window.handle
+        {
+            unsafe {
+                PostMessageW(
+                    Some(self.window.handle),
+                    WM_SETCURSOR,
+                    WPARAM(self.window.handle.0 as usize),
+                    LPARAM(HTCLIENT as isize),
+                )?;
+            }
+        }
+        Ok(supported)
+    }
+    pub fn cursor_available(&self) -> bool {
+        self.cursor.is_some()
+    }
+    pub fn accept_files(&self, allowed: bool) {
+        unsafe {
+            windows::Win32::UI::Shell::DragAcceptFiles(self.window.handle, allowed);
+        }
+    }
+    pub fn dropped_file(&self) -> Option<Result<std::path::PathBuf, String>> {
+        self.window.input.borrow_mut().dropped.take()
     }
     pub fn input(&mut self) -> Result<Vec<foldvia_protocol::input::InputEvent>, VideoError> {
         let mut input = self.window.input.borrow_mut();

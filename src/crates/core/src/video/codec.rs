@@ -5,7 +5,7 @@ use bytes::Bytes;
 use foldvia_media::EncodedFrame;
 use foldvia_platform::input::{InputLease, InputService};
 use foldvia_protocol::input::InputBatch;
-use foldvia_protocol::video::{VideoCodec, VideoFormat, VideoRequest};
+use foldvia_protocol::video::{CursorShape, CursorState, VideoCodec, VideoFormat, VideoRequest};
 use std::{
     sync::{
         Arc,
@@ -33,6 +33,7 @@ pub enum Command {
         codecs: Vec<VideoCodec>,
         request: VideoRequest,
         source: Source,
+        cursors: Vec<CursorShape>,
     },
     ReconfigureSource {
         generation: u32,
@@ -43,14 +44,27 @@ pub enum Command {
     PauseSource,
     Bitrate(u32),
     Keyframe,
-    ViewerFormat(VideoFormat),
+    ViewerFormat {
+        format: VideoFormat,
+        files: bool,
+    },
     Frame {
         frame: EncodedFrame,
         epoch: u64,
     },
 }
 pub enum Event {
-    Decoders(Vec<VideoCodec>),
+    DroppedFile(Result<std::path::PathBuf, String>),
+    Cursor {
+        generation: u32,
+        state: CursorState,
+    },
+    CursorApplied {
+        generation: u32,
+        state: CursorState,
+    },
+    CursorUnsupported,
+    Decoders(Vec<VideoCodec>, Vec<CursorShape>),
     ViewerRejected {
         generation: u32,
         codec: VideoCodec,
@@ -78,6 +92,7 @@ pub enum Event {
     ViewerReady(u32),
     ViewerPaused(bool),
     Presented {
+        generation: u32,
         sequence: u64,
         decode_us: u32,
         at: Instant,
@@ -87,10 +102,11 @@ pub enum Event {
         reopen: bool,
     },
     Consumed {
+        generation: u32,
         epoch: u64,
         bytes: usize,
     },
-    DecoderBackpressure,
+    DecoderBackpressure(u32),
     BitrateApplied {
         generation: u32,
         bitrate: u32,
@@ -98,7 +114,13 @@ pub enum Event {
     Error(String),
     Closed,
 }
+struct CursorUpdates {
+    latest: tokio::sync::watch::Receiver<Option<(u32, CursorState)>>,
+    enabled: Arc<AtomicBool>,
+}
 pub struct Worker {
+    cursor: tokio::sync::watch::Sender<Option<(u32, CursorState)>>,
+    cursor_enabled: Arc<AtomicBool>,
     input: mpsc::SyncSender<InputBatch>,
     lease: Arc<InputLease>,
     commands: mpsc::SyncSender<Command>,
@@ -121,6 +143,12 @@ impl Worker {
             let stopping = stop.clone();
             let reset = Arc::new(AtomicU64::new(0));
             let reset_epoch = reset.clone();
+            let (cursor, cursor_rx) = tokio::sync::watch::channel(None);
+            let cursor_enabled = Arc::new(AtomicBool::new(true));
+            let mut cursor_updates = CursorUpdates {
+                latest: cursor_rx,
+                enabled: cursor_enabled.clone(),
+            };
             let thread = thread::Builder::new()
                 .name("Foldvia GPU".into())
                 .spawn(move || {
@@ -131,6 +159,7 @@ impl Worker {
                         &output,
                         &stopping,
                         &reset_epoch,
+                        &mut cursor_updates,
                     )
                     .map_err(|e| e.to_string());
                     if let Err(error) = &result {
@@ -142,6 +171,8 @@ impl Worker {
                 })
                 .map_err(|e| e.to_string())?;
             Ok(Self {
+                cursor,
+                cursor_enabled,
                 input: input_tx,
                 lease,
                 commands,
@@ -152,6 +183,12 @@ impl Worker {
                 thread: Some(thread),
             })
         }
+    }
+    pub fn set_cursor(&self, generation: u32, state: CursorState) {
+        self.cursor.send_replace(Some((generation, state)));
+    }
+    pub fn cursor_fallback(&self) {
+        self.cursor_enabled.store(false, Ordering::Release);
     }
     pub fn send(&self, command: Command) -> Result<(), String> {
         self.commands
@@ -216,6 +253,11 @@ mod native {
     };
     use std::collections::{BTreeMap, VecDeque};
     struct Capture {
+        cursors: Vec<CursorShape>,
+        cursor_sampler: foldvia_platform::win32::cursor::Sampler,
+        cursor_state: Option<CursorState>,
+        cursor_at: Instant,
+        composed: bool,
         target: CaptureTarget,
         input_available: bool,
         encoder: Option<HardwareEncoder>,
@@ -264,6 +306,7 @@ mod native {
             request: VideoRequest,
             codecs: Vec<VideoCodec>,
             source: Source,
+            cursors: Vec<CursorShape>,
             output: &channel::Sender<Event>,
         ) -> Result<Self, Box<dyn std::error::Error>> {
             request.validate()?;
@@ -292,6 +335,15 @@ mod native {
                 }
             };
             let mut capture = Self {
+                cursors: if capture.capabilities().cursor_control {
+                    cursors
+                } else {
+                    Vec::new()
+                },
+                cursor_sampler: foldvia_platform::win32::cursor::Sampler::new(target),
+                cursor_state: None,
+                cursor_at: Instant::now(),
+                composed: true,
                 target,
                 input_available: true,
                 capture,
@@ -366,6 +418,8 @@ mod native {
             self.sequence = 0;
             self.next_encode = Instant::now();
             self.request = request;
+            self.capture.set_frame_rate(Some(request.fps))?;
+            self.cursor_state = None;
             Ok(())
         }
         fn pump(
@@ -374,6 +428,42 @@ mod native {
             lease: &InputLease,
         ) -> Result<(), Box<dyn std::error::Error>> {
             self.capture.poll_gpu()?;
+            if self.active && self.cursor_at.elapsed() >= Duration::from_millis(16) {
+                let state = if !self.cursors.is_empty() {
+                    self.cursor_sampler.sample()
+                } else {
+                    Some(CursorState::default())
+                };
+                if let Some(mut state) = state {
+                    if !self.cursors.contains(&state.shape) {
+                        state = CursorState::default();
+                    }
+                    let composed = state.shape == CursorShape::Embedded;
+                    if composed != self.composed {
+                        self.capture.set_cursor(composed)?;
+                        self.composed = composed;
+                        self.last = None;
+                        self.force = true;
+                        if let Some(encoder) = &self.encoder {
+                            encoder.request_keyframe()?;
+                        }
+                    }
+                    if composed {
+                        state.position = None;
+                    }
+                    if self.cursor_state != Some(state)
+                        && output
+                            .try_send(Event::Cursor {
+                                generation: self.generation,
+                                state,
+                            })
+                            .is_ok()
+                    {
+                        self.cursor_state = Some(state);
+                    }
+                }
+                self.cursor_at = Instant::now();
+            }
             if self.last_counters.elapsed() >= Duration::from_secs(1) {
                 let stats = self.capture.stats()?;
                 let _ = output.try_send(Event::CaptureCounters {
@@ -473,6 +563,7 @@ mod native {
         output: &channel::Sender<Event>,
         stop: &AtomicBool,
         reset: &AtomicU64,
+        cursor: &mut CursorUpdates,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let mut source: Option<Capture> = None;
         let mut viewer: Option<VideoPresenter> = None;
@@ -486,6 +577,7 @@ mod native {
         let mut paused = false;
         let mut viewer_active = false;
         let mut input_status = None;
+        let mut cursor_failed = false;
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             while !stop.load(Ordering::Acquire) {
                 let epoch = reset.load(Ordering::Acquire);
@@ -504,6 +596,7 @@ mod native {
                         Ok(Command::ProbeDecoders) => {
                             output.blocking_send(Event::Decoders(
                                 foldvia_platform::win32::video::decoder_capabilities()?,
+                                foldvia_platform::win32::cursor::capabilities(),
                             ))?;
                         }
                         Ok(Command::OpenSource {
@@ -511,13 +604,18 @@ mod native {
                             codecs,
                             request,
                             source: target,
+                            mut cursors,
                         }) => {
                             lease.release()?;
                             if let Some(mut previous) = source.take() {
                                 previous.close_encoder()?;
                             }
-                            source =
-                                Some(Capture::open(generation, request, codecs, target, output)?);
+                            if !cursor.enabled.load(Ordering::Acquire) {
+                                cursors.clear();
+                            }
+                            source = Some(Capture::open(
+                                generation, request, codecs, target, cursors, output,
+                            )?);
                         }
                         Ok(Command::ReconfigureSource {
                             generation,
@@ -563,10 +661,11 @@ mod native {
                                 source.force = true;
                             }
                         }
-                        Ok(Command::ViewerFormat(format)) => {
+                        Ok(Command::ViewerFormat { format, files }) => {
                             queue.clear();
                             decoding = 0;
                             presenting.clear();
+                            backpressure = false;
                             viewer_active = false;
                             let configured = if let Some(viewer) = &mut viewer {
                                 viewer.reconfigure(view_config(&format), &format.header)
@@ -595,6 +694,14 @@ mod native {
                             if !paused {
                                 viewer_timer = Some(RealtimeScheduling::acquire()?);
                             }
+                            viewer
+                                .as_ref()
+                                .ok_or(VideoError::Contract)?
+                                .accept_files(files);
+                            viewer
+                                .as_mut()
+                                .ok_or(VideoError::Contract)?
+                                .cursor(CursorState::default())?;
                             output.blocking_send(Event::ViewerReady(format.generation))?;
                             viewer_format = Some(format);
                             viewer_active = true;
@@ -609,6 +716,9 @@ mod native {
                     }
                 }
                 if let Some(source) = &mut source {
+                    if !cursor.enabled.load(Ordering::Acquire) {
+                        source.cursors.clear();
+                    }
                     for batch in controls.try_iter().take(8) {
                         if source.active
                             && source.input_available
@@ -646,7 +756,33 @@ mod native {
                     for _ in controls.try_iter().take(8) {}
                 }
                 if let Some(viewer) = &mut viewer {
+                    if cursor.latest.has_changed()? {
+                        let latest = *cursor.latest.borrow_and_update();
+                        if let Some((generation, state)) = latest
+                            && viewer_format
+                                .as_ref()
+                                .is_some_and(|f| f.generation == generation)
+                        {
+                            match viewer.cursor(state) {
+                                Ok(true) => output
+                                    .blocking_send(Event::CursorApplied { generation, state })?,
+                                Ok(false) | Err(_) if !cursor_failed => {
+                                    viewer.cursor(CursorState::default())?;
+                                    output.blocking_send(Event::CursorUnsupported)?;
+                                    cursor_failed = true;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     let state = viewer.events()?;
+                    if let Some(file) = viewer.dropped_file() {
+                        output.blocking_send(Event::DroppedFile(file))?;
+                    }
+                    if !viewer.cursor_available() && !cursor_failed {
+                        output.blocking_send(Event::CursorUnsupported)?;
+                        cursor_failed = true;
+                    }
                     let events = viewer.input()?;
                     if !events.is_empty()
                         && let Some(format) = &viewer_format
@@ -692,7 +828,12 @@ mod native {
                                     queue.clear();
                                     if !backpressure {
                                         backpressure = true;
-                                        output.blocking_send(Event::DecoderBackpressure)?;
+                                        output.blocking_send(Event::DecoderBackpressure(
+                                            viewer_format
+                                                .as_ref()
+                                                .ok_or(VideoError::Contract)?
+                                                .generation,
+                                        ))?;
                                     }
                                     continue;
                                 }
@@ -716,6 +857,7 @@ mod native {
                                         let (frame, _) = queue.pop_front().unwrap();
                                         decoding += 1;
                                         output.blocking_send(Event::Consumed {
+                                            generation: frame.header.generation,
                                             epoch: reset_applied,
                                             bytes: frame.data.len(),
                                         })?;
@@ -732,6 +874,10 @@ mod native {
                                 let queued =
                                     presenting.remove(&stamp).ok_or(VideoError::Contract)?;
                                 output.blocking_send(Event::Presented {
+                                    generation: viewer_format
+                                        .as_ref()
+                                        .ok_or(VideoError::Contract)?
+                                        .generation,
                                     sequence: (stamp as u64 * fps).div_ceil(10_000_000),
                                     decode_us: queued.elapsed().as_micros().min(u32::MAX as u128)
                                         as u32,
@@ -788,6 +934,8 @@ mod tests {
         assert!(output.try_send(Event::Closed).is_ok());
         let (done, finished) = tokio::sync::oneshot::channel();
         let mut worker = Worker {
+            cursor: tokio::sync::watch::channel(None).0,
+            cursor_enabled: Arc::new(AtomicBool::new(true)),
             input,
             lease: InputService::default().lease().unwrap(),
             commands,

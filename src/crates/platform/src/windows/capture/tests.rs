@@ -368,6 +368,27 @@ fn actual_wgc_window_lifecycle_and_quality() {
     if capture.capabilities().cursor_control {
         capture.set_cursor(false).unwrap();
         capture.set_cursor(true).unwrap();
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        let handles = || {
+            let mut count = 0;
+            unsafe {
+                GetProcessHandleCount(GetCurrentProcess(), &mut count).unwrap();
+            }
+            count
+        };
+        let before = handles();
+        for _ in 0..200 {
+            capture.set_cursor(false).unwrap();
+            capture.set_cursor(true).unwrap();
+        }
+        let after = handles();
+        // One still-live capture; allow the two asynchronous frame-pool
+        // notifications, not a handle per property change.
+        assert!(
+            after <= before + 2,
+            "cursor composition toggles grew handles {before}->{after}"
+        );
+        println!("one live WGC capture, 200 cursor composition pairs: handles {before}->{after}");
     }
     window.resize(820, 500);
     let start = Instant::now();

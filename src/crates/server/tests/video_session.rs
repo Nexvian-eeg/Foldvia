@@ -250,6 +250,7 @@ mod fixture {
                 }
                 let module = unsafe { GetModuleHandleW(None).unwrap() };
                 let class = WNDCLASSW {
+                    hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap() },
                     lpfnWndProc: Some(paint),
                     hInstance: HINSTANCE(module.0),
                     lpszClassName: w!("FoldviaLiveVideoFixture"),
@@ -769,7 +770,7 @@ async fn run_case(
     audio: bool,
     visual: bool,
 ) {
-    run_case_for(request, route, audio, visual, Duration::ZERO).await;
+    run_case_for(request, route, audio, visual, Duration::ZERO, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -790,10 +791,34 @@ async fn two_hour_authorized_audio_video_soak() {
             true,
             false,
             Duration::from_secs(7200),
+            false,
         ),
     )
     .await
     .expect("two-hour media acceptance timed out");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires unlocked Windows desktop, real WGC/hardware codec and separately launched owned audio_tone; live AV source/quality negotiation"]
+async fn live_source_quality_and_paused_changes_keep_the_authorized_session() {
+    let tone: u32 = std::env::var("REMOTELINK_AUDIO_TONE_PID")
+        .expect("launch owned audio_tone before this live AV case")
+        .parse()
+        .unwrap();
+    assert_ne!(tone, std::process::id());
+    tokio::time::timeout(
+        Duration::from_secs(85),
+        run_case_for(
+            Default::default(),
+            foldvia_protocol::Route::Relay,
+            true,
+            false,
+            Duration::ZERO,
+            true,
+        ),
+    )
+    .await
+    .expect("live switching timed out");
 }
 
 async fn run_case_for(
@@ -802,6 +827,7 @@ async fn run_case_for(
     audio: bool,
     visual: bool,
     soak: Duration,
+    live: bool,
 ) {
     if let Ok(filter) = std::env::var("RUST_LOG") {
         let _ = tracing_subscriber::fmt().with_env_filter(filter).try_init();
@@ -998,17 +1024,39 @@ async fn run_case_for(
     let inputs = video::Services::default();
     let audio_probe = audio.then(audio_probe::Probe::start);
     let (media_commands, media_receiver) = mpsc::channel(4);
+    let source_settings = foldvia_core::Settings {
+        capture_window: Some(foldvia_core::WindowSelection {
+            id: Some(WindowId::from_raw(fixture.raw).unwrap()),
+        }),
+        ..Default::default()
+    };
+    let after_restart: foldvia_core::Settings =
+        serde_json::from_slice(&serde_json::to_vec(&source_settings).unwrap()).unwrap();
+    assert!(matches!(
+        Source::from(&after_restart),
+        Source::WindowRequired
+    ));
+    assert!(matches!(Source::from(&source_settings), Source::Window(_)));
+    let (host_options, host_updates) = tokio::sync::watch::channel(video::Options {
+        source: Source::from(&source_settings),
+        ..Default::default()
+    });
+    let (viewer_options, viewer_updates) = tokio::sync::watch::channel(video::Options {
+        request,
+        ..Default::default()
+    });
     video_jobs.spawn(video::run(
         host_peer.clone(),
         host_control,
         host_inbox,
         video::Options {
-            source: Source::Window(WindowId::from_raw(fixture.raw).unwrap()),
+            source: Source::from(&source_settings),
             ..Default::default()
         },
         host_gate,
         host_status,
         video::Runtime {
+            updates: Some(host_updates),
             services: inputs.clone(),
             commands: None,
             notices: None,
@@ -1025,6 +1073,7 @@ async fn run_case_for(
         viewer_gate,
         viewer_status,
         video::Runtime {
+            updates: Some(viewer_updates),
             services: inputs,
             commands: Some(media_receiver),
             notices: None,
@@ -1268,85 +1317,88 @@ async fn run_case_for(
     let text_stage = std::sync::atomic::AtomicU8::new(0);
     let download_progress = foldvia_core::files::Transfer::default();
     let mut host_trace = Vec::new();
-    let transfer_file = async {
-        files
-            .upload(&source, uploaded.to_str().unwrap().into())
-            .await
-            .unwrap();
-        file_stage.store(1, std::sync::atomic::Ordering::Relaxed);
-        files
-            .download_monitored(
-                uploaded.to_str().unwrap().into(),
-                &download,
-                &download_progress,
-            )
-            .await
-            .unwrap();
-        file_stage.store(2, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(
-            Sha256::digest(tokio::fs::read(&download).await.unwrap()),
-            Sha256::digest(&payload)
-        );
-    };
     let clipboard_bytes = 2 * foldvia_protocol::clipboard::MAX_TEXT_BYTES;
-    let transfer_text = async {
-        let pattern = "中文😀x";
-        let text = pattern.repeat(foldvia_protocol::clipboard::MAX_TEXT_BYTES / pattern.len());
-        let text = format!(
-            "{}{}",
-            text,
-            "x".repeat(foldvia_protocol::clipboard::MAX_TEXT_BYTES - text.len())
-        );
-        let (host_done, host_ack) = oneshot::channel();
-        let (viewer_done, viewer_ack) = oneshot::channel();
-        host_text
-            .send(SendText {
-                text: zeroize::Zeroizing::new(text.clone()),
-                completed: host_done,
-            })
-            .await
-            .unwrap();
-        viewer_text
-            .send(SendText {
-                text: zeroize::Zeroizing::new(text.clone()),
-                completed: viewer_done,
-            })
-            .await
-            .unwrap();
-        text_stage.store(1, std::sync::atomic::Ordering::Relaxed);
-        let host = host_texts.recv().await.unwrap();
-        text_stage.store(2, std::sync::atomic::Ordering::Relaxed);
-        let viewer = viewer_texts.recv().await.unwrap();
-        text_stage.store(3, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(*host.text, text);
-        assert_eq!(*viewer.text, text);
-        host.stored.send(()).unwrap();
-        viewer.stored.send(()).unwrap();
-        host_ack.await.unwrap().unwrap();
-        viewer_ack.await.unwrap().unwrap();
-        text_stage.store(4, std::sync::atomic::Ordering::Relaxed);
-    };
-    let transfer = async {
-        tokio::join!(transfer_file, transfer_text);
-    };
-    tokio::pin!(transfer);
-    let transfer_deadline = tokio::time::sleep(Duration::from_secs(15));
-    tokio::pin!(transfer_deadline);
-    loop {
-        tokio::select! {
-            _=&mut transfer=>break,
-            result=video_jobs.join_next()=>panic!("video failed during file transfer: {result:?}"),
-            result=clipboard_jobs.join_next()=>panic!("clipboard failed during video/file transfer: {result:?}"),
-            status=viewer_reports.recv()=>{viewer_trace.push(status.unwrap());},
-            status=host_reports.recv()=>{host_trace.push(status.unwrap());},
-            _=&mut transfer_deadline=>panic!(
-                "combined load exceeded 15 s: file_stage={} (0 upload / 1 download / 2 complete), download={:?}, text_stage={} (0 enqueue / 1 host receive / 2 viewer receive / 3 ack / 4 complete), current route={:?} generation={}, host={:?}, viewer={:?}, host_quic={:?}, viewer_quic={:?}",
-                file_stage.load(std::sync::atomic::Ordering::Relaxed),
-                download_progress.progress(),
-                text_stage.load(std::sync::atomic::Ordering::Relaxed),
-                viewer_peer.route(), viewer_peer.path_generation(), host_trace.last(), viewer_trace.last(),
-                host_peer.connection.stats(), viewer_peer.connection.stats()
-            ),
+    {
+        let transfer_file = async {
+            files
+                .upload(&source, uploaded.to_str().unwrap().into())
+                .await
+                .unwrap();
+            file_stage.store(1, std::sync::atomic::Ordering::Relaxed);
+            files
+                .download_monitored(
+                    uploaded.to_str().unwrap().into(),
+                    &download,
+                    &download_progress,
+                )
+                .await
+                .unwrap();
+            file_stage.store(2, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(
+                Sha256::digest(tokio::fs::read(&download).await.unwrap()),
+                Sha256::digest(&payload)
+            );
+        };
+
+        let transfer_text = async {
+            let pattern = "中文😀x";
+            let text = pattern.repeat(foldvia_protocol::clipboard::MAX_TEXT_BYTES / pattern.len());
+            let text = format!(
+                "{}{}",
+                text,
+                "x".repeat(foldvia_protocol::clipboard::MAX_TEXT_BYTES - text.len())
+            );
+            let (host_done, host_ack) = oneshot::channel();
+            let (viewer_done, viewer_ack) = oneshot::channel();
+            host_text
+                .send(SendText {
+                    text: zeroize::Zeroizing::new(text.clone()),
+                    completed: host_done,
+                })
+                .await
+                .unwrap();
+            viewer_text
+                .send(SendText {
+                    text: zeroize::Zeroizing::new(text.clone()),
+                    completed: viewer_done,
+                })
+                .await
+                .unwrap();
+            text_stage.store(1, std::sync::atomic::Ordering::Relaxed);
+            let host = host_texts.recv().await.unwrap();
+            text_stage.store(2, std::sync::atomic::Ordering::Relaxed);
+            let viewer = viewer_texts.recv().await.unwrap();
+            text_stage.store(3, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(*host.text, text);
+            assert_eq!(*viewer.text, text);
+            host.stored.send(()).unwrap();
+            viewer.stored.send(()).unwrap();
+            host_ack.await.unwrap().unwrap();
+            viewer_ack.await.unwrap().unwrap();
+            text_stage.store(4, std::sync::atomic::Ordering::Relaxed);
+        };
+        let transfer = async {
+            tokio::join!(transfer_file, transfer_text);
+        };
+        tokio::pin!(transfer);
+        let transfer_deadline = tokio::time::sleep(Duration::from_secs(15));
+        tokio::pin!(transfer_deadline);
+        loop {
+            tokio::select! {
+                _=&mut transfer=>break,
+                result=video_jobs.join_next()=>panic!("video failed during file transfer: {result:?}"),
+                result=clipboard_jobs.join_next()=>panic!("clipboard failed during video/file transfer: {result:?}"),
+                status=viewer_reports.recv()=>{viewer_trace.push(status.unwrap());},
+                status=host_reports.recv()=>{host_trace.push(status.unwrap());},
+                _=&mut transfer_deadline=>panic!(
+                    "combined load exceeded 15 s: file_stage={} (0 upload / 1 download / 2 complete), download={:?}, text_stage={} (0 enqueue / 1 host receive / 2 viewer receive / 3 ack / 4 complete), current route={:?} generation={}, host={:?}, viewer={:?}, host_quic={:?}, viewer_quic={:?}",
+                    file_stage.load(std::sync::atomic::Ordering::Relaxed),
+                    download_progress.progress(),
+                    text_stage.load(std::sync::atomic::Ordering::Relaxed),
+                    viewer_peer.route(), viewer_peer.path_generation(), host_trace.last(), viewer_trace.last(),
+                    host_peer.connection.stats(), viewer_peer.connection.stats()
+                ),
+            }
         }
     }
     let transfer_ms = transfer_start.elapsed().as_secs_f64() * 1000.0;
@@ -1384,10 +1436,127 @@ async fn run_case_for(
     }
     let recovered = loop {
         let report = next_status(&mut viewer_reports, &mut video_jobs, &mut viewer_trace).await;
-        if report.generation > resumed.generation && report.presented >= resumed.presented + 60 {
+        if report.generation > resumed.generation
+            && report.presented >= resumed.presented + 60
+            && (!live || !audio || report.audio)
+        {
             break report;
         }
     };
+    if live {
+        let audio_before = audio_probe.as_ref().map(|probe| probe.signal_packets());
+        let alternative = fixture::SourceWindow::open_sized(780, 480);
+        let alternative_source = Source::Window(WindowId::from_raw(alternative.raw).unwrap());
+        host_options.send_replace(video::Options {
+            source: alternative_source.clone(),
+            ..Default::default()
+        });
+        let small = foldvia_protocol::video::VideoRequest {
+            max_width: 480,
+            max_height: 270,
+            fps: 24,
+            bitrate: 2_000_000,
+        };
+        viewer_options.send_replace(video::Options {
+            request: small,
+            ..Default::default()
+        });
+        let switched = loop {
+            let report = next_status(&mut viewer_reports, &mut video_jobs, &mut viewer_trace).await;
+            if report.generation > recovered.generation
+                && report.width <= 480
+                && report.height <= 270
+                && report.fps == 24
+                && report.presented > recovered.presented + 12
+            {
+                break report;
+            }
+        };
+        if audio {
+            assert!(switched.audio);
+            assert_eq!(
+                switched.audio_generation, recovered.audio_generation,
+                "source/quality changes restarted independent audio"
+            );
+        }
+        // Rapid local intent is coalesced; the final value must be negotiated.
+        for fps in [30, 40, 50, 60, 45] {
+            viewer_options.send_replace(video::Options {
+                request: foldvia_protocol::video::VideoRequest { fps, ..request },
+                ..Default::default()
+            });
+        }
+        let final_request = foldvia_protocol::video::VideoRequest { fps: 45, ..request };
+        let changed = loop {
+            let report = next_status(&mut viewer_reports, &mut video_jobs, &mut viewer_trace).await;
+            if report.generation > switched.generation
+                && report.fps == 45
+                && report.width > 480
+                && report.presented > switched.presented + 12
+            {
+                break report;
+            }
+        };
+        if audio {
+            assert!(changed.audio);
+            assert_eq!(changed.audio_generation, switched.audio_generation);
+        }
+        viewport.minimize();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        host_options.send_replace(video::Options {
+            source: Source::from(&source_settings),
+            ..Default::default()
+        });
+        viewer_options.send_replace(video::Options {
+            request: small,
+            ..Default::default()
+        });
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        viewport.restore();
+        let restored = loop {
+            let report = next_status(&mut viewer_reports, &mut video_jobs, &mut viewer_trace).await;
+            if report.generation > changed.generation
+                && report.fps == 24
+                && report.width <= 480
+                && report.presented > changed.presented + 12
+                && (!audio || report.audio)
+            {
+                break report;
+            }
+        };
+        // Same authorized connections and file service survive the switches.
+        files
+            .upload(
+                &source,
+                uploaded.with_extension("live").to_str().unwrap().into(),
+            )
+            .await
+            .unwrap();
+        assert!(host_peer.connection.close_reason().is_none());
+        assert!(viewer_peer.connection.close_reason().is_none());
+        viewer_options.send_replace(video::Options {
+            request: final_request,
+            ..Default::default()
+        });
+        loop {
+            let report = next_status(&mut viewer_reports, &mut video_jobs, &mut viewer_trace).await;
+            if report.generation > restored.generation
+                && report.fps == 45
+                && report.presented > restored.presented + 12
+            {
+                break;
+            }
+        }
+        if let Some(before) = audio_before {
+            assert!(
+                audio_probe.as_ref().unwrap().signal_packets() > before,
+                "owned audio signal did not progress across live changes"
+            );
+        }
+        println!(
+            "live switch: source/quality, coalesced preferences, paused changes, resumed video and existing authorized file channel passed"
+        );
+    }
     if !soak.is_zero() {
         let start = Instant::now();
         let mut checkpoint = start;

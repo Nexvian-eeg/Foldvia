@@ -10,6 +10,8 @@ use foldvia_protocol::{
     files::{FileCommand, FileReply},
     signaling::JoinTarget,
 };
+#[cfg(windows)]
+use slint::Model;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
@@ -26,17 +28,40 @@ use update_install::{InstallOutcome, InstallRequest};
 slint::include_modules!();
 mod update_install;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CaptureChoice {
+    Display(Option<String>),
+    Window(foldvia_core::WindowSelection),
+}
+impl CaptureChoice {
+    fn selected(settings: &Settings) -> Self {
+        settings.capture_window.clone().map_or_else(
+            || Self::Display(settings.capture_display.clone()),
+            Self::Window,
+        )
+    }
+    fn apply(self, settings: &mut Settings) {
+        match self {
+            Self::Display(name) => {
+                settings.capture_display = name;
+                settings.capture_window = None;
+            }
+            Self::Window(window) => settings.capture_window = Some(window),
+        }
+    }
+}
+#[derive(Clone)]
 struct DisplayChoice {
-    key: Option<String>,
+    key: CaptureChoice,
     label: String,
 }
 fn display_choices(monitors: &[foldvia_platform::Monitor]) -> Vec<DisplayChoice> {
     std::iter::once(DisplayChoice {
-        key: None,
+        key: CaptureChoice::Display(None),
         label: "主显示器（自动）".into(),
     })
     .chain(monitors.iter().enumerate().map(|(i, m)| DisplayChoice {
-        key: Some(m.name.clone()),
+        key: CaptureChoice::Display(Some(m.name.clone())),
         label: format!(
             "显示器 {} · {}×{}{}",
             i + 1,
@@ -47,14 +72,45 @@ fn display_choices(monitors: &[foldvia_platform::Monitor]) -> Vec<DisplayChoice>
     }))
     .collect()
 }
-fn show_displays(ui: &MainWindow, choices: &mut Vec<DisplayChoice>, selected: Option<&str>) {
+fn capture_choices() -> Result<Vec<DisplayChoice>, String> {
+    let choices = display_choices(&monitors().map_err(|e| e.to_string())?);
+    #[cfg(windows)]
+    let choices = {
+        let mut choices = choices;
+        for window in foldvia_platform::win32::capture::windows().map_err(|e| e.to_string())? {
+            choices.push(DisplayChoice {
+                key: CaptureChoice::Window(foldvia_core::WindowSelection {
+                    id: Some(window.id),
+                }),
+                label: format!(
+                    "窗口 · {}{}",
+                    window.title,
+                    if window.minimized {
+                        "（已最小化）"
+                    } else {
+                        ""
+                    }
+                ),
+            });
+        }
+        choices
+    };
+    Ok(choices)
+}
+fn show_displays(ui: &MainWindow, choices: &mut Vec<DisplayChoice>, selected: CaptureChoice) {
     let index = choices
         .iter()
-        .position(|d| d.key.as_deref() == selected)
+        .position(|d| d.key == selected)
         .unwrap_or_else(|| {
             choices.push(DisplayChoice {
-                key: selected.map(String::from),
-                label: format!("已保存的显示器（当前不可用）：{}", selected.unwrap_or("")),
+                label: match &selected {
+                    CaptureChoice::Display(name) => format!(
+                        "已保存的显示器（当前不可用）：{}",
+                        name.as_deref().unwrap_or("")
+                    ),
+                    CaptureChoice::Window(_) => "窗口已关闭或需重新选择（不自动共享桌面）".into(),
+                },
+                key: selected,
             });
             choices.len() - 1
         });
@@ -489,8 +545,10 @@ fn sync_settings(
     previous: Option<&Settings>,
     displays: &mut Vec<DisplayChoice>,
 ) {
-    if previous.is_none_or(|old| old.capture_display != s.settings.capture_display) {
-        show_displays(ui, displays, s.settings.capture_display.as_deref());
+    if previous
+        .is_none_or(|old| CaptureChoice::selected(old) != CaptureChoice::selected(&s.settings))
+    {
+        show_displays(ui, displays, CaptureChoice::selected(&s.settings));
     }
     if previous.is_none_or(|old| old.upload_limit_mbps != s.settings.upload_limit_mbps) {
         ui.set_upload_limit_text(s.settings.upload_limit_mbps.to_string().into());
@@ -525,6 +583,7 @@ fn sync_settings(
     ui.set_request_clipboard(s.settings.request_clipboard);
     ui.set_allow_audio(s.settings.allow_audio);
     ui.set_reduce_motion(s.settings.reduce_motion);
+    ui.set_close_to_tray(s.settings.close_to_tray);
     if previous.is_none_or(|old| old.selected != s.settings.selected) {
         ui.set_use_official(s.settings.selected == ServerEndpoint::official());
         if s.settings.selected != ServerEndpoint::official() {
@@ -623,6 +682,14 @@ fn update_activity_text(snapshot: &Snapshot) -> String {
     }
 }
 
+/// A required local decision must remain reachable in tray/background mode.
+fn restore_for_confirmation(ui: &MainWindow) {
+    if !ui.window().is_visible() || ui.window().is_minimized() {
+        ui.window().set_minimized(false);
+        let _ = ui.show();
+    }
+}
+
 /// Opens the install prompt once per downloaded version and keeps the activity
 /// warning in sync with the current application snapshot.
 fn sync_update_prompt(
@@ -645,6 +712,7 @@ fn sync_update_prompt(
         .unwrap_or_default();
     if !version.is_empty() && prompted.as_deref() != Some(version.as_str()) {
         *prompted = Some(version);
+        restore_for_confirmation(ui);
         ui.set_update_install_status(SharedString::default());
         ui.set_update_install_open(true);
     }
@@ -713,6 +781,11 @@ fn render(
         )));
     }
     if previous.is_none_or(|p| p.pending != s.pending) {
+        if s.pending.iter().any(|request| {
+            previous.is_none_or(|old| !old.pending.iter().any(|p| p.session == request.session))
+        }) {
+            restore_for_confirmation(ui);
+        }
         ui.set_pending(ModelRc::new(VecModel::from(
             s.pending
                 .iter()
@@ -743,6 +816,15 @@ fn render(
     if previous.is_none_or(|p| p.sessions != s.sessions) {
         ui.set_has_clipboard_notice(s.sessions.iter().any(|s| s.clipboard_bytes > 0));
         if let Some(pending) = s.sessions.iter().find(|s| s.clipboard_bytes > 0) {
+            if previous.is_none_or(|old| {
+                !old.sessions.iter().any(|session| {
+                    session.session == pending.session
+                        && session.clipboard_id == pending.clipboard_id
+                        && session.clipboard_bytes > 0
+                })
+            }) {
+                restore_for_confirmation(ui);
+            }
             ui.set_clipboard_banner_session(hex::encode(pending.session.0).into());
             ui.set_clipboard_banner_id(pending.clipboard_id.to_string().into());
             ui.set_clipboard_banner_title(pending.device.clone().into());
@@ -1018,21 +1100,45 @@ fn fit_main_window(ui: &MainWindow) {
 
 /// 等 winit 在事件循环里真正创建窗口后，再替换框架并移入工作区。
 #[cfg(windows)]
-fn show_when_ready(ui: slint::Weak<MainWindow>) {
-    show_when_ready_after(ui, 0);
+#[derive(Clone, Copy)]
+enum InitialVisibility {
+    Visible,
+    Tray,
+    Minimized,
+}
+#[cfg(windows)]
+fn show_when_ready(ui: slint::Weak<MainWindow>, visibility: InitialVisibility) {
+    show_when_ready_after(ui, 0, visibility);
 }
 
 #[cfg(windows)]
-fn show_when_ready_after(ui: slint::Weak<MainWindow>, attempt: u32) {
+fn show_when_ready_after(ui: slint::Weak<MainWindow>, attempt: u32, visibility: InitialVisibility) {
     if let Some(window) = ui.upgrade()
         && window_handle(&window).is_some()
     {
         fit_main_window(&window);
+        if window.get_pending().row_count() > 0
+            || window.get_has_clipboard_notice()
+            || window.get_update_install_open()
+        {
+            return;
+        }
+        match visibility {
+            InitialVisibility::Visible => {}
+            InitialVisibility::Tray => {
+                let _ = window.hide();
+            }
+            InitialVisibility::Minimized => {
+                if let Some(hwnd) = window_handle(&window) {
+                    let _ = foldvia_platform::window::minimize(hwnd);
+                }
+            }
+        }
         return;
     }
     if attempt < 400 {
         slint::Timer::single_shot(Duration::from_millis(5), move || {
-            show_when_ready_after(ui, attempt + 1);
+            show_when_ready_after(ui, attempt + 1, visibility);
         });
     }
 }
@@ -1059,6 +1165,7 @@ fn fit_main_window(_: &MainWindow) {}
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     foldvia_platform::detach_console();
     let mut args = std::env::args().skip(1);
+    let mut background = false;
     let mut directory = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -1074,7 +1181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "--help" | "-h" => {
                 foldvia_platform::attach_parent_console();
                 println!(
-                    "Foldvia 折距 {}\n\n用法: foldvia-client [--data-dir <绝对路径>] [--inspect-platform] [--version]",
+                    "Foldvia 折距 {}\n\n用法: foldvia-client [--data-dir <绝对路径>] [--background] [--inspect-platform] [--version]",
                     APP_VERSION
                 );
                 return Ok(());
@@ -1088,6 +1195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 return Ok(());
             }
+            "--background" => background = true,
             "--data-dir" => {
                 directory = Some(PathBuf::from(
                     args.next()
@@ -1148,10 +1256,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (controller, views, updater, update_views)
     };
     let ui = MainWindow::new()?;
-    let catalog = monitors();
-    let displays = Rc::new(RefCell::new(display_choices(
-        catalog.as_deref().unwrap_or_default(),
-    )));
+    let catalog = capture_choices();
+    let displays = Rc::new(RefCell::new(
+        catalog
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|_| display_choices(&[])),
+    ));
     let current_views = views.clone();
     {
         let w = ui.as_weak();
@@ -1163,14 +1274,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let selected = usize::try_from(ui.get_display_index())
                 .ok()
                 .and_then(|i| displays.borrow().get(i).map(|d| d.key.clone()));
-            match (monitors(), selected) {
-                (Ok(monitors), Some(selected)) => {
-                    let mut choices = display_choices(&monitors);
-                    show_displays(&ui, &mut choices, selected.as_deref());
+            match (capture_choices(), selected) {
+                (Ok(mut choices), Some(selected)) => {
+                    show_displays(&ui, &mut choices, selected);
                     *displays.borrow_mut() = choices;
                 }
-                (Err(e), _) => ui.set_status_text(format!("显示器列表刷新失败：{e}").into()),
-                _ => ui.set_status_text("共享显示器选择已失效，请重新打开设置。".into()),
+                (Err(e), _) => ui.set_status_text(format!("共享画面列表刷新失败：{e}").into()),
+                _ => ui.set_status_text("共享画面选择已失效，请重新打开设置。".into()),
             }
         });
     }
@@ -1295,8 +1405,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     ui.set_platform_text(
         match catalog {
-            Ok(m) => format!("已识别 {} 台显示器", m.len()),
-            Err(e) => format!("显示器枚举：{e}"),
+            Ok(m) => format!("已识别 {} 个共享画面选项", m.len()),
+            Err(e) => format!("共享画面枚举：{e}"),
         }
         .into(),
     );
@@ -1758,6 +1868,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "clipboard" => next.request_clipboard = value,
                 "allow-audio" => next.allow_audio = value,
                 "reduce-motion" => next.reduce_motion = value,
+                "close-to-tray" => next.close_to_tray = value,
                 _ => return,
             }
             save_tracked(&w, &c, &pending, next);
@@ -1781,7 +1892,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             let mut next = editable_settings(&latest, &pending);
-            next.capture_display = display;
+            display.apply(&mut next);
             save_tracked(&w, &c, &pending, next);
         });
     }
@@ -2219,9 +2330,85 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .set_position(slint::PhysicalPosition::new(-32000, -32000));
     }
     ui.show()?;
+    ui.on_exit_application(|| {
+        let _ = slint::quit_event_loop();
+    });
+    ui.set_background_supported(cfg!(windows));
+    ui.set_startup_enabled(foldvia_platform::startup::enabled().unwrap_or(false));
+    {
+        let weak = ui.as_weak();
+        ui.on_toggle_startup(move |enabled| {
+            if let Err(error) = foldvia_platform::startup::set_enabled(enabled)
+                && let Some(ui) = weak.upgrade()
+            {
+                ui.set_startup_enabled(foldvia_platform::startup::enabled().unwrap_or(false));
+                ui.set_status_text(format!("无法更改启动设置：{error}").into());
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    ui.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        slint::CloseRequestResponse::HideWindow
+    });
     #[cfg(windows)]
-    show_when_ready(ui.as_weak());
-    let result = ui.run();
+    let tray_ready = Rc::new(std::cell::Cell::new(false));
+    #[cfg(windows)]
+    let tray = {
+        use foldvia_platform::win32::tray::{Action, Tray};
+        let weak = ui.as_weak();
+        let ready = tray_ready.clone();
+        let tray = Tray::open(move |action| {
+            if let Some(ui) = weak.upgrade() {
+                match action {
+                    Action::Exit => {
+                        let _ = slint::quit_event_loop();
+                    }
+                    Action::Open | Action::Unavailable => {
+                        if matches!(action, Action::Unavailable) {
+                            ready.set(false);
+                            ui.set_status_text("托盘不可用，已恢复窗口。".into());
+                        }
+                        let _ = ui.show();
+                        if let Some(hwnd) = window_handle(&ui) {
+                            Tray::restore(hwnd);
+                        }
+                    }
+                }
+            }
+        });
+        tray_ready.set(tray.is_ok());
+        if let Err(error) = &tray {
+            eprintln!("Foldvia tray unavailable: {error}");
+        }
+        let weak = ui.as_weak();
+        let ready = tray_ready.clone();
+        let latest = latest.clone();
+        ui.window().on_close_requested(move || {
+            if ready.get() && latest.borrow().settings.close_to_tray {
+                if let Some(ui) = weak.upgrade() {
+                    let _ = ui.hide();
+                }
+            } else {
+                let _ = slint::quit_event_loop();
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        let visibility = if background && tray_ready.get() && settings.close_to_tray {
+            InitialVisibility::Tray
+        } else if background {
+            InitialVisibility::Minimized
+        } else {
+            InitialVisibility::Visible
+        };
+        show_when_ready(ui.as_weak(), visibility);
+        tray.ok()
+    };
+    #[cfg(not(windows))]
+    let _ = background;
+    let result = slint::run_event_loop_until_quit();
+    #[cfg(windows)]
+    drop(tray);
     timer.stop();
     drop(ui);
     let shutdown_budget = if updating.load(Ordering::Relaxed) {
@@ -2250,6 +2437,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn window_choice_survives_unrelated_preferences_and_display_selection_clears_it() {
+        let mut settings = Settings::default();
+        CaptureChoice::Window(Default::default()).apply(&mut settings);
+        settings.reduce_motion = true;
+        assert!(matches!(
+            CaptureChoice::selected(&settings),
+            CaptureChoice::Window(_)
+        ));
+        CaptureChoice::Display(Some("selected-display".into())).apply(&mut settings);
+        assert!(settings.capture_window.is_none());
+        assert_eq!(
+            settings.capture_display.as_deref(),
+            Some("selected-display")
+        );
+    }
     #[test]
     fn directory_page_keeps_entries_beyond_the_first_two_thousand() {
         let directory = tempfile::tempdir().unwrap();

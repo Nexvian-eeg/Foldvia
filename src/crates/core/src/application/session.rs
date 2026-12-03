@@ -54,13 +54,8 @@ impl Actor {
         let connection = peer.connection.clone();
         let termination = peer.termination.clone();
         let services = self.services.clone();
-        let video_options = crate::video::Options {
-            source: self.settings.capture_display.clone().map_or(
-                crate::video::Source::PrimaryDisplay,
-                crate::video::Source::DisplayName,
-            ),
-            request: self.settings.video,
-        };
+        let video_options = crate::video::Options::from(&self.settings);
+        let (video_updates, video_incoming) = watch::channel(video_options.clone());
         let abort = self.jobs.spawn(async move {
             let (notice_tx, notice_rx) = mpsc::channel(4);
             let (result, interrupted) = run_session(
@@ -75,6 +70,7 @@ impl Actor {
                         services,
                         commands: Some(media_incoming),
                         notices: Some(notice_tx),
+                        updates: Some(video_incoming),
                     },
                     video: video_options,
                     gate,
@@ -94,6 +90,7 @@ impl Actor {
             id,
             Session {
                 media_commands,
+                video_options: video_updates,
                 connection,
                 termination,
                 view,
@@ -187,7 +184,7 @@ async fn run_session(
         let notice_forward = async {
             while let Some(notice) = notices.recv().await {
                 events
-                    .send((epoch, Event::AudioNotice(id, notice)))
+                    .send((epoch, Event::MediaNotice(id, notice)))
                     .await
                     .map_err(error)?;
             }

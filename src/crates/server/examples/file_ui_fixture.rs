@@ -3,6 +3,18 @@
 #[cfg(windows)]
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut args = std::env::args().skip(1);
+    if let Some(mode) = args.next() {
+        if mode != "--request-lan" {
+            return Err("unknown fixture mode".into());
+        }
+        let number = args.next().ok_or("expected owned LAN number")?;
+        let pin = args.next().ok_or("expected owned LAN pin")?;
+        if args.next().is_some() {
+            return Err("unexpected fixture argument".into());
+        }
+        return request_lan(number, pin).await;
+    }
     use foldvia_core::{
         ServerEndpoint, Settings,
         bulk::{BulkGate, BulkRate},
@@ -175,6 +187,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     while jobs.join_next().await.is_some() {}
     server.abort();
     Ok(())
+}
+/// Sends one real, file-only request to an explicitly selected owned UI client.
+/// The operator rejects it; no test-only state enters the production client.
+#[cfg(windows)]
+async fn request_lan(
+    number: String,
+    pin: String,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    use foldvia_core::{
+        Settings,
+        application::{self, Command},
+    };
+    use foldvia_protocol::signaling::JoinTarget;
+    use std::{path::PathBuf, time::Duration};
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../verification/gui")
+        .join(format!(
+            "lan-ui-request-{}",
+            hex::encode(rand::random::<[u8; 6]>())
+        ));
+    let (controller, mut views) = application::start(
+        root,
+        Settings {
+            lan_only: true,
+            block_incoming: true,
+            ..Default::default()
+        },
+        "Owned UI consent verification".into(),
+    );
+    let result = tokio::time::timeout(Duration::from_secs(45), async {
+        views.wait_for(|s| s.online && !s.busy).await?;
+        controller
+            .submit(Command::Connect(JoinTarget::Code { number, pin }))
+            .await?;
+        views.wait_for(|s| s.busy).await?;
+        let state = views.wait_for(|s| !s.busy).await?.clone();
+        if !state.sessions.is_empty() {
+            return Err("owned UI unexpectedly approved the request".into());
+        }
+        println!("LAN request ended without access: {}", state.status);
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })
+    .await;
+    controller.shutdown().await?;
+    result?
 }
 #[cfg(not(windows))]
 fn main() {
