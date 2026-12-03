@@ -108,13 +108,16 @@ function ClickLogical([double]$x, [double]$y) { [UiSmoke]::Click($script:window,
 # --- run ---------------------------------------------------------------------
 $stderrPath = Join-Path $Out 'client-stderr.txt'
 function Start-Client {
+    param([switch]$LaunchBackground)
     $oldScale = $env:SLINT_SCALE_FACTOR
     try {
         if ($Scale -ne 'native') {
             $env:SLINT_SCALE_FACTOR = $Scale
             [UiSmoke]::LogicalScale = [double]::Parse($Scale,[Globalization.CultureInfo]::InvariantCulture)
         }
-        Start-Process $Exe -ArgumentList '--data-dir', ('"{0}"' -f $profileDir) -RedirectStandardError $stderrPath -PassThru
+        $arguments=@('--data-dir', ('"{0}"' -f $profileDir))
+        if($LaunchBackground){$arguments+='--background'}
+        Start-Process $Exe -ArgumentList $arguments -RedirectStandardError $stderrPath -PassThru
     } finally { $env:SLINT_SCALE_FACTOR = $oldScale }
 }
 function Wait-ClientWindow($process) {
@@ -183,7 +186,30 @@ try {
         ClickLogical 956 212
         if (-not $client.WaitForExit(10000)) { throw 'Explicit Exit did not stop a close-to-tray client' }
         if ($client.ExitCode -ne 0) { throw 'Tray client failed during shutdown' }
-        Ok 'close-to-tray, icon restore, taskbar notification and explicit graceful exit'
+        if ((Get-Item $stderrPath).Length -ne 0) {throw 'Tray client wrote stderr'}
+        $stderrPath=Join-Path $Out 'client-background-stderr.txt'
+        $client=Start-Client -LaunchBackground
+        $script:window=[IntPtr]::Zero
+        for($i=0;$i -lt 80;$i++) {
+            Start-Sleep -Milliseconds 250
+            $client.Refresh()
+            if($client.HasExited){throw 'Background client exited during startup'}
+            $script:window=[UiSmoke]::Find([uint32]$client.Id,$false)
+            if($script:window -ne [IntPtr]::Zero -and -not [UiSmoke]::IsWindowVisible($script:window)){break}
+        }
+        if($script:window -eq [IntPtr]::Zero -or [UiSmoke]::IsWindowVisible($script:window)){throw 'Background launch did not retain a hidden main window'}
+        $tray=[UiSmoke]::Tray([uint32]$client.Id)
+        if($tray -eq [IntPtr]::Zero){throw 'Background launch has no recoverable tray window'}
+        [UiSmoke]::PostMessage($tray,0x802C,[IntPtr]::Zero,[IntPtr]66560)|Out-Null
+        Start-Sleep -Milliseconds 800
+        if(-not [UiSmoke]::IsWindowVisible($script:window)){throw 'Background launch cannot be restored from tray'}
+        Shot 'background-restored'|Out-Null
+        ClickLogical $Layout.NavSettings[0] $Layout.NavSettings[1]
+        ClickLogical 691 127
+        ClickLogical 956 212
+        if(-not $client.WaitForExit(10000) -or $client.ExitCode -ne 0){throw 'Background client did not exit normally'}
+        Ok 'close-to-tray, callback Open, taskbar notification, background launch/recovery and explicit graceful exit'
+
     } elseif ($SourceSelection) {
         ClickLogical $Layout.NavSettings[0] $Layout.NavSettings[1]
         $index = [UiSmoke]::CaptureChoiceIndex($script:window)
@@ -335,7 +361,7 @@ try {
     Shot '07-final' | Out-Null
     }
     $client.Refresh()
-    if ($client.HasExited) { Fail "client exited during the run (code $($client.ExitCode))" }
+    if (-not $Background -and $client.HasExited) { Fail "client exited during the run (code $($client.ExitCode))" }
     Close-UiClient $client $script:window
 } catch {
     if ($script:window -ne [IntPtr]::Zero) { try { Shot 'failure' | Out-Null } catch {} }

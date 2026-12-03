@@ -1,4 +1,4 @@
-﻿<# Actual Inno failure/repair acceptance, using a private AppId and user install.
+﻿<# Actual Inno failure/repair acceptance, using a unique AppId/name and user install.
    The [Run] entry is omitted from the fixture; elevation and automatic restart
    remain separate acceptance items. Never modifies the installed Foldvia AppId. #>
 param([string]$Out='verification/local/installer-smoke',[switch]$StartupCleanupOnly)
@@ -16,7 +16,20 @@ if(-not (Test-Path $sourceExe)){throw 'Build the Release client first'}
 $template=Get-Content (Join-Path $src 'packaging/foldvia-client.iss') -Raw
 $identity='AppId={{6F1D0C3E-5B2A-4C8D-9E7F-1A2B3C4D5E6F}'
 if(-not $template.Contains($identity)){throw 'Installer identity changed; review fixture isolation'}
-$template=$template.Replace($identity,'AppId={{7F66B75A-F51F-4F04-BEA2-9788DD5BBD1A}')
+$fixtureId=[guid]::NewGuid()
+$template=$template.Replace($identity,'AppId={{'+$fixtureId.ToString('D')+'}')
+$brand=[regex]::Match($template,'(?m)^#define AppName "([^"\r\n]+)"')
+if(-not $brand.Success){throw 'Installer brand definition changed; review fixture isolation'}
+$fixtureName=$brand.Groups[1].Value+' 验收-'+$fixtureId.ToString('N')
+$template=$template.Replace($brand.Value,'#define AppName "'+$fixtureName+'"')
+$shortcutFiles=@([Environment]::GetFolderPath('DesktopDirectory'),[Environment]::GetFolderPath('Programs'))|ForEach-Object {Join-Path $_ ($fixtureName+'.lnk')}
+foreach($path in $shortcutFiles){if(Test-Path -LiteralPath $path){throw 'Private shortcut unexpectedly exists'}}
+$existingShortcuts=@{}
+foreach($kind in @('DesktopDirectory','CommonDesktopDirectory','Programs','CommonPrograms')) {
+ $path=Join-Path ([Environment]::GetFolderPath($kind)) ($brand.Groups[1].Value+'.lnk')
+ $existingShortcuts[$path]=if(Test-Path -LiteralPath $path){(Get-FileHash -LiteralPath $path).Hash}else{$null}
+}
+
 $startupSubkey='Software\Foldvia\Tests\InstallerStartup-'+[guid]::NewGuid().ToString('N')
 $template=$template.Replace('#define StartupRunKey "Software\Microsoft\Windows\CurrentVersion\Run"','#define StartupRunKey "'+$startupSubkey+'"')
 $startupRegistry='HKCU:\'+$startupSubkey
@@ -35,7 +48,7 @@ $setup=Join-Path $packageDir "Foldvia-Setup-$version-x64.exe"
 $install=Join-Path $out 'isolated-installed'
 $flag=Join-Path (Split-Path $setup) 'uac-ready.flag'
 function InnoPath($name,$path) { '/{0}="{1}"' -f $name,$path }
-$common=@('/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART','/NOICONS',(InnoPath 'DIR' $install))
+$common=@('/VERYSILENT','/SUPPRESSMSGBOXES','/SP-','/NORESTART','/TASKS=desktopicon',(InnoPath 'DIR' $install))
 $results=[ordered]@{}
 function RunCase($name,$arguments,$success) {
  $process=Start-Process $setup -ArgumentList ($common+$arguments+@((InnoPath 'LOG' (Join-Path $out ($name+'-install.log'))))) -WindowStyle Hidden -PassThru -Wait
@@ -59,6 +72,11 @@ try {
  if((Get-Content $flag -Raw) -ne 'abc123'){throw 'Missing exact attempt acknowledgement'}
  }
  RunCase 'normal-install' @() $true
+ $shell=New-Object -ComObject WScript.Shell
+ foreach($path in $shortcutFiles){
+  if(-not (Test-Path -LiteralPath $path -PathType Leaf)){throw 'Private shortcut was not installed'}
+  if($shell.CreateShortcut($path).TargetPath -ine "$install\foldvia-client.exe"){throw 'Private shortcut points outside its own install'}
+ }
  $originalHash=(Get-FileHash $sourceExe).Hash
  if((Get-FileHash "$install/foldvia-client.exe").Hash -ne $originalHash){throw 'Installed binary mismatch'}
  $profile=Join-Path $out 'isolated-profile'
@@ -84,6 +102,13 @@ try {
  $p=Start-Process $uninstall -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -WindowStyle Hidden -Wait -PassThru
  if($p.ExitCode -ne 0 -or $null -ne (Get-ItemProperty $startupRegistry -Name Foldvia -ErrorAction SilentlyContinue)){throw 'Uninstall retained its own startup registration'}
  $results['startup-cleanup']='different value preserved; exact value removed'
+ foreach($path in $shortcutFiles){if(Test-Path -LiteralPath $path){throw 'Private shortcut survived uninstall'}}
+ foreach($path in $existingShortcuts.Keys){
+  $after=if(Test-Path -LiteralPath $path){(Get-FileHash -LiteralPath $path).Hash}else{$null}
+  if($after -ne $existingShortcuts[$path]){throw 'Existing Foldvia shortcut was changed'}
+ }
+ $results['shortcut-isolation']='private desktop/start-menu links created and removed; existing user/common links unchanged'
+
  $results|ConvertTo-Json -Depth 5|Set-Content "$out/installer-results.json"
  'INSTALLER CASES PASS'
 } finally {

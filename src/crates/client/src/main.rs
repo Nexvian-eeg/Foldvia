@@ -10,6 +10,8 @@ use foldvia_protocol::{
     files::{FileCommand, FileReply},
     signaling::JoinTarget,
 };
+#[cfg(windows)]
+use slint::Model;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
@@ -680,6 +682,14 @@ fn update_activity_text(snapshot: &Snapshot) -> String {
     }
 }
 
+/// A required local decision must remain reachable in tray/background mode.
+fn restore_for_confirmation(ui: &MainWindow) {
+    if !ui.window().is_visible() || ui.window().is_minimized() {
+        ui.window().set_minimized(false);
+        let _ = ui.show();
+    }
+}
+
 /// Opens the install prompt once per downloaded version and keeps the activity
 /// warning in sync with the current application snapshot.
 fn sync_update_prompt(
@@ -702,6 +712,7 @@ fn sync_update_prompt(
         .unwrap_or_default();
     if !version.is_empty() && prompted.as_deref() != Some(version.as_str()) {
         *prompted = Some(version);
+        restore_for_confirmation(ui);
         ui.set_update_install_status(SharedString::default());
         ui.set_update_install_open(true);
     }
@@ -770,6 +781,11 @@ fn render(
         )));
     }
     if previous.is_none_or(|p| p.pending != s.pending) {
+        if s.pending.iter().any(|request| {
+            previous.is_none_or(|old| !old.pending.iter().any(|p| p.session == request.session))
+        }) {
+            restore_for_confirmation(ui);
+        }
         ui.set_pending(ModelRc::new(VecModel::from(
             s.pending
                 .iter()
@@ -800,6 +816,15 @@ fn render(
     if previous.is_none_or(|p| p.sessions != s.sessions) {
         ui.set_has_clipboard_notice(s.sessions.iter().any(|s| s.clipboard_bytes > 0));
         if let Some(pending) = s.sessions.iter().find(|s| s.clipboard_bytes > 0) {
+            if previous.is_none_or(|old| {
+                !old.sessions.iter().any(|session| {
+                    session.session == pending.session
+                        && session.clipboard_id == pending.clipboard_id
+                        && session.clipboard_bytes > 0
+                })
+            }) {
+                restore_for_confirmation(ui);
+            }
             ui.set_clipboard_banner_session(hex::encode(pending.session.0).into());
             ui.set_clipboard_banner_id(pending.clipboard_id.to_string().into());
             ui.set_clipboard_banner_title(pending.device.clone().into());
@@ -1092,6 +1117,12 @@ fn show_when_ready_after(ui: slint::Weak<MainWindow>, attempt: u32, visibility: 
         && window_handle(&window).is_some()
     {
         fit_main_window(&window);
+        if window.get_pending().row_count() > 0
+            || window.get_has_clipboard_notice()
+            || window.get_update_install_open()
+        {
+            return;
+        }
         match visibility {
             InitialVisibility::Visible => {}
             InitialVisibility::Tray => {

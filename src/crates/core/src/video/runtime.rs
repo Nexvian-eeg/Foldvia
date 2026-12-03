@@ -1063,6 +1063,23 @@ impl Session {
         Ok(())
     }
     async fn codec(&mut self, event: codec::Event) -> Result<bool, VideoError> {
+        // All frame-scoped native receipts share the same generation barrier.
+        // A new Format may overtake an old queued receipt on the actor inputs;
+        // neither delivery feedback nor decoder byte accounting may use it.
+        let generation = match &event {
+            codec::Event::Presented { generation, .. }
+            | codec::Event::Consumed { generation, .. }
+            | codec::Event::DecoderBackpressure(generation) => Some(*generation),
+            _ => None,
+        };
+        if let Some(generation) = generation {
+            if generation > 0 && generation < self.generation {
+                return Ok(true);
+            }
+            if self.host || generation == 0 || generation != self.generation {
+                return Err("无效 GPU 回执代次。".into());
+            }
+        }
         let now = Instant::now();
         match event {
             codec::Event::Decoders(decoders, cursors) if !self.host => {
@@ -1211,6 +1228,7 @@ impl Session {
                 decode_us,
                 at,
                 decoded,
+                ..
             } => {
                 if sequence == 0 {
                     return Err("无效显示帧序号。".into());
@@ -1241,12 +1259,12 @@ impl Session {
             } if self.host && generation == self.generation => {
                 self.capture_counts = Some([received, delivered, replaced]);
             }
-            codec::Event::Consumed { epoch, bytes } => {
+            codec::Event::Consumed { epoch, bytes, .. } => {
                 if epoch == self.decoder_epoch {
                     self.codec_bytes = self.codec_bytes.saturating_sub(bytes);
                 }
             }
-            codec::Event::DecoderBackpressure => {
+            codec::Event::DecoderBackpressure(_) => {
                 if self.phase == Phase::Streaming {
                     self.recover_decoder().await?;
                 }

@@ -134,7 +134,12 @@ pub(super) unsafe fn message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
                 &path,
             )))
         })();
-        state.borrow_mut().dropped = Some(result);
+        let mut state = state.borrow_mut();
+        state.dropped = Some(if state.dropped.is_some() {
+            Err("拖入操作过于密集，当前批次未发送；请每次拖入一个文件。".into())
+        } else {
+            result
+        });
         return true;
     }
     if message == WM_SETCURSOR && lparam.0 as u16 == HTCLIENT as u16 {
@@ -341,31 +346,40 @@ mod tests {
             fWide: windows::core::BOOL(1),
             ..Default::default()
         };
-        let memory = unsafe {
-            GlobalAlloc(
-                GMEM_MOVEABLE,
-                std::mem::size_of::<DROPFILES>() + wide.len() * 2,
-            )
-            .unwrap()
+        let deliver = || {
+            let memory = unsafe {
+                GlobalAlloc(
+                    GMEM_MOVEABLE,
+                    std::mem::size_of::<DROPFILES>() + wide.len() * 2,
+                )
+                .unwrap()
+            };
+            let bytes = unsafe { GlobalLock(memory) };
+            assert!(!bytes.is_null());
+            unsafe {
+                std::ptr::write(bytes.cast::<DROPFILES>(), header);
+                std::ptr::copy_nonoverlapping(
+                    wide.as_ptr(),
+                    bytes.cast::<u8>().add(header.pFiles as usize).cast::<u16>(),
+                    wide.len(),
+                );
+                let _ = GlobalUnlock(memory);
+                assert!(message(
+                    window,
+                    WM_DROPFILES,
+                    WPARAM(memory.0 as usize),
+                    LPARAM(0)
+                ));
+            }
         };
-        let bytes = unsafe { GlobalLock(memory) };
-        assert!(!bytes.is_null());
-        unsafe {
-            std::ptr::write(bytes.cast::<DROPFILES>(), header);
-            std::ptr::copy_nonoverlapping(
-                wide.as_ptr(),
-                bytes.cast::<u8>().add(header.pFiles as usize).cast::<u16>(),
-                wide.len(),
-            );
-            let _ = GlobalUnlock(memory);
-            assert!(message(
-                window,
-                WM_DROPFILES,
-                WPARAM(memory.0 as usize),
-                LPARAM(0)
-            ));
-        }
+        deliver();
         assert_eq!(state.borrow_mut().dropped.take().unwrap().unwrap(), path);
+        deliver();
+        deliver();
+        assert!(
+            state.borrow_mut().dropped.take().unwrap().is_err(),
+            "dense drops must report failure instead of silently replacing a file"
+        );
         unsafe {
             SetWindowLongPtrW(window, GWLP_USERDATA, 0);
             DestroyWindow(window).unwrap();

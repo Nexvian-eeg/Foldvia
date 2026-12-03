@@ -156,11 +156,12 @@ public static class UiSmoke {
     EnumWindows((h,l)=>{uint owner;Pid(h,out owner);var name=new System.Text.StringBuilder(128);GetClassName(h,name,128);if(owner==pid && name.ToString()=="FoldviaTray"){found=h;return false;}return true;},IntPtr.Zero);
     return found;
   }
-  public static IntPtr Find(uint pid){
+  public static IntPtr Find(uint pid){ return Find(pid,true); }
+  public static IntPtr Find(uint pid,bool requireVisible){
     IntPtr found = IntPtr.Zero;
     EnumWindows((h,l) => {
       uint p; Pid(h, out p);
-      if (p != pid || !IsWindowVisible(h)) return true;
+      if (p != pid || (requireVisible && !IsWindowVisible(h))) return true;
       RECT r; if (!GetWindowRect(h, out r)) return true;
       if (r.Right-r.Left < 400 || r.Bottom-r.Top < 300) return true;
       var cls = new System.Text.StringBuilder(256); GetClassName(h, cls, 256);

@@ -92,6 +92,7 @@ pub enum Event {
     ViewerReady(u32),
     ViewerPaused(bool),
     Presented {
+        generation: u32,
         sequence: u64,
         decode_us: u32,
         at: Instant,
@@ -101,10 +102,11 @@ pub enum Event {
         reopen: bool,
     },
     Consumed {
+        generation: u32,
         epoch: u64,
         bytes: usize,
     },
-    DecoderBackpressure,
+    DecoderBackpressure(u32),
     BitrateApplied {
         generation: u32,
         bitrate: u32,
@@ -663,6 +665,7 @@ mod native {
                             queue.clear();
                             decoding = 0;
                             presenting.clear();
+                            backpressure = false;
                             viewer_active = false;
                             let configured = if let Some(viewer) = &mut viewer {
                                 viewer.reconfigure(view_config(&format), &format.header)
@@ -825,7 +828,12 @@ mod native {
                                     queue.clear();
                                     if !backpressure {
                                         backpressure = true;
-                                        output.blocking_send(Event::DecoderBackpressure)?;
+                                        output.blocking_send(Event::DecoderBackpressure(
+                                            viewer_format
+                                                .as_ref()
+                                                .ok_or(VideoError::Contract)?
+                                                .generation,
+                                        ))?;
                                     }
                                     continue;
                                 }
@@ -849,6 +857,7 @@ mod native {
                                         let (frame, _) = queue.pop_front().unwrap();
                                         decoding += 1;
                                         output.blocking_send(Event::Consumed {
+                                            generation: frame.header.generation,
                                             epoch: reset_applied,
                                             bytes: frame.data.len(),
                                         })?;
@@ -865,6 +874,10 @@ mod native {
                                 let queued =
                                     presenting.remove(&stamp).ok_or(VideoError::Contract)?;
                                 output.blocking_send(Event::Presented {
+                                    generation: viewer_format
+                                        .as_ref()
+                                        .ok_or(VideoError::Contract)?
+                                        .generation,
                                     sequence: (stamp as u64 * fps).div_ceil(10_000_000),
                                     decode_us: queued.elapsed().as_micros().min(u32::MAX as u128)
                                         as u32,

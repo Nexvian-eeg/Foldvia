@@ -799,14 +799,19 @@ async fn two_hour_authorized_audio_video_soak() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires unlocked Windows desktop and real WGC/hardware codec; live source and quality negotiation"]
+#[ignore = "requires unlocked Windows desktop, real WGC/hardware codec and separately launched owned audio_tone; live AV source/quality negotiation"]
 async fn live_source_quality_and_paused_changes_keep_the_authorized_session() {
+    let tone: u32 = std::env::var("REMOTELINK_AUDIO_TONE_PID")
+        .expect("launch owned audio_tone before this live AV case")
+        .parse()
+        .unwrap();
+    assert_ne!(tone, std::process::id());
     tokio::time::timeout(
         Duration::from_secs(85),
         run_case_for(
             Default::default(),
             foldvia_protocol::Route::Relay,
-            false,
+            true,
             false,
             Duration::ZERO,
             true,
@@ -1431,11 +1436,15 @@ async fn run_case_for(
     }
     let recovered = loop {
         let report = next_status(&mut viewer_reports, &mut video_jobs, &mut viewer_trace).await;
-        if report.generation > resumed.generation && report.presented >= resumed.presented + 60 {
+        if report.generation > resumed.generation
+            && report.presented >= resumed.presented + 60
+            && (!live || !audio || report.audio)
+        {
             break report;
         }
     };
     if live {
+        let audio_before = audio_probe.as_ref().map(|probe| probe.signal_packets());
         let alternative = fixture::SourceWindow::open_sized(780, 480);
         let alternative_source = Source::Window(WindowId::from_raw(alternative.raw).unwrap());
         host_options.send_replace(video::Options {
@@ -1463,6 +1472,13 @@ async fn run_case_for(
                 break report;
             }
         };
+        if audio {
+            assert!(switched.audio);
+            assert_eq!(
+                switched.audio_generation, recovered.audio_generation,
+                "source/quality changes restarted independent audio"
+            );
+        }
         // Rapid local intent is coalesced; the final value must be negotiated.
         for fps in [30, 40, 50, 60, 45] {
             viewer_options.send_replace(video::Options {
@@ -1481,6 +1497,10 @@ async fn run_case_for(
                 break report;
             }
         };
+        if audio {
+            assert!(changed.audio);
+            assert_eq!(changed.audio_generation, switched.audio_generation);
+        }
         viewport.minimize();
         tokio::time::sleep(Duration::from_millis(400)).await;
         host_options.send_replace(video::Options {
@@ -1499,13 +1519,17 @@ async fn run_case_for(
                 && report.fps == 24
                 && report.width <= 480
                 && report.presented > changed.presented + 12
+                && (!audio || report.audio)
             {
                 break report;
             }
         };
         // Same authorized connections and file service survive the switches.
         files
-            .upload(&source, uploaded.to_str().unwrap().into())
+            .upload(
+                &source,
+                uploaded.with_extension("live").to_str().unwrap().into(),
+            )
             .await
             .unwrap();
         assert!(host_peer.connection.close_reason().is_none());
@@ -1522,6 +1546,12 @@ async fn run_case_for(
             {
                 break;
             }
+        }
+        if let Some(before) = audio_before {
+            assert!(
+                audio_probe.as_ref().unwrap().signal_packets() > before,
+                "owned audio signal did not progress across live changes"
+            );
         }
         println!(
             "live switch: source/quality, coalesced preferences, paused changes, resumed video and existing authorized file channel passed"
