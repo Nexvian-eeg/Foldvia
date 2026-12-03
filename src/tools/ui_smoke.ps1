@@ -23,6 +23,8 @@ param(
     [switch]$Keep,
     [int]$StartupSeconds = 4,
     [switch]$DamagedProfile,
+    [switch]$SourceSelection,
+    [switch]$Background,
     [ValidateSet('native', '1', '1.5')][string]$Scale = 'native'
 )
 
@@ -60,6 +62,7 @@ $SettingTabs = @(
 )
 
 $settings = '{"lan_only":false,"selected":"http://127.0.0.1:1","saved_servers":[],"block_incoming":false,"bound_without_confirmation":false,"request_clipboard":false,"allow_audio":true,"update_source":"auto","check_updates_on_start":false}'
+if ($Background) { $settings=$settings.TrimEnd('}')+',"close_to_tray":true}' }
 if ($DamagedProfile) { $settings = '{"lan_only":' }
 $settingsPath = Join-Path $profileDir 'settings.json'
 [IO.File]::WriteAllText($settingsPath, $settings, (New-Object System.Text.UTF8Encoding($false)))
@@ -104,25 +107,29 @@ function ClickLogical([double]$x, [double]$y) { [UiSmoke]::Click($script:window,
 
 # --- run ---------------------------------------------------------------------
 $stderrPath = Join-Path $Out 'client-stderr.txt'
-$oldScale = $env:SLINT_SCALE_FACTOR
-try {
-    if ($Scale -ne 'native') {
-        $env:SLINT_SCALE_FACTOR = $Scale
-        [UiSmoke]::LogicalScale = [double]::Parse($Scale,[Globalization.CultureInfo]::InvariantCulture)
-    }
-    $client = Start-Process $Exe -ArgumentList '--data-dir', $profileDir `
-        -RedirectStandardError $stderrPath -PassThru
-} finally { $env:SLINT_SCALE_FACTOR = $oldScale }
-try {
-    $script:window = [IntPtr]::Zero
+function Start-Client {
+    $oldScale = $env:SLINT_SCALE_FACTOR
+    try {
+        if ($Scale -ne 'native') {
+            $env:SLINT_SCALE_FACTOR = $Scale
+            [UiSmoke]::LogicalScale = [double]::Parse($Scale,[Globalization.CultureInfo]::InvariantCulture)
+        }
+        Start-Process $Exe -ArgumentList '--data-dir', ('"{0}"' -f $profileDir) -RedirectStandardError $stderrPath -PassThru
+    } finally { $env:SLINT_SCALE_FACTOR = $oldScale }
+}
+function Wait-ClientWindow($process) {
     for ($i = 0; $i -lt 80; $i++) {
         Start-Sleep -Milliseconds 250
-        $client.Refresh()
-        if ($client.HasExited) { throw "client exited during startup (code $($client.ExitCode))" }
-        $script:window = [UiSmoke]::Find([uint32]$client.Id)
-        if ($script:window -ne [IntPtr]::Zero) { break }
+        $process.Refresh()
+        if ($process.HasExited) { throw "client exited during startup (code $($process.ExitCode))" }
+        $found = [UiSmoke]::Find([uint32]$process.Id)
+        if ($found -ne [IntPtr]::Zero) { return $found }
     }
-    if ($script:window -eq [IntPtr]::Zero) { throw 'main window was never created' }
+    throw 'main window was never created'
+}
+$client = Start-Client
+try {
+    $script:window = Wait-ClientWindow $client
     Ok "window created ($([UiSmoke]::Size($script:window)))"
     if ($DamagedProfile) {
         $recoveryTitle = -join ([char[]]@(0x914d, 0x7f6e, 0x6062, 0x590d))
@@ -157,6 +164,59 @@ try {
     }
     Start-Sleep -Seconds $StartupSeconds
 
+    if ($Background) {
+        $tray=[UiSmoke]::Tray([uint32]$client.Id)
+        if ($tray -eq [IntPtr]::Zero) { throw 'Native notification icon window was not created' }
+        [UiSmoke]::PostMessage($script:window,0x0010,[IntPtr]::Zero,[IntPtr]::Zero) | Out-Null
+        Start-Sleep -Milliseconds 800
+        $client.Refresh()
+        if ($client.HasExited -or [UiSmoke]::IsWindowVisible($script:window)) { throw 'Close-to-tray did not retain a hidden running client' }
+        [UiSmoke]::PostMessage($tray,0x802C,[IntPtr]::Zero,[IntPtr]1024) | Out-Null
+        Start-Sleep -Milliseconds 800
+        if (-not [UiSmoke]::IsWindowVisible($script:window)) { throw 'Tray Open did not restore the client' }
+        [UiSmoke]::PostMessage($tray,[UiSmoke]::RegisterWindowMessage('TaskbarCreated'),[IntPtr]::Zero,[IntPtr]::Zero) | Out-Null
+        Start-Sleep -Milliseconds 500
+        Shot 'tray-restored' | Out-Null
+        # A real visible Exit action, through the existing About panel.
+        ClickLogical $Layout.NavSettings[0] $Layout.NavSettings[1]
+        ClickLogical 691 127
+        ClickLogical 956 212
+        if (-not $client.WaitForExit(10000)) { throw 'Explicit Exit did not stop a close-to-tray client' }
+        if ($client.ExitCode -ne 0) { throw 'Tray client failed during shutdown' }
+        Ok 'close-to-tray, icon restore, taskbar notification and explicit graceful exit'
+    } elseif ($SourceSelection) {
+        ClickLogical $Layout.NavSettings[0] $Layout.NavSettings[1]
+        $index = [UiSmoke]::CaptureChoiceIndex($script:window)
+        ClickLogical 1000 352
+        if ([UiSmoke]::CaptureChoiceIndex($script:window) -ne $index) { throw 'Source catalog changed during selection' }
+        ClickLogical 600 384
+        for ($i=0; $i -lt $index; $i++) { [UiSmoke]::Key($script:window, 0x28) }
+        [UiSmoke]::Key($script:window, 0x0D)
+        Start-Sleep -Milliseconds 600
+        $saved = Get-Content $settingsPath -Raw | ConvertFrom-Json
+        if ($null -eq $saved.capture_window -or @($saved.capture_window.PSObject.Properties).Count -ne 0) { throw 'Window choice was not saved without native identifiers' }
+        Shot 'source-selected' | Out-Null
+        Close-UiClient $client $script:window
+        if ((Get-Item $stderrPath).Length -ne 0) { throw 'First source client wrote stderr' }
+        $stderrPath = Join-Path $Out 'client-restarted-stderr.txt'
+        $client = Start-Client
+        $script:window = Wait-ClientWindow $client
+        Start-Sleep -Seconds $StartupSeconds
+        ClickLogical $Layout.NavSettings[0] $Layout.NavSettings[1]
+        Shot 'source-after-restart' | Out-Null
+        if ($null -eq (Get-Content $settingsPath -Raw | ConvertFrom-Json).capture_window) { throw 'Restart discarded window mode' }
+        ClickLogical 1000 352
+        $count = [UiSmoke]::CaptureChoiceCount()
+        ClickLogical 600 384
+        # The restored, unavailable window is appended after the fresh catalog.
+        # Slint's ComboBox supports arrows rather than Home/End navigation.
+        for ($i=0; $i -lt $count; $i++) { [UiSmoke]::Key($script:window, 0x26) }
+        [UiSmoke]::Key($script:window, 0x0D)
+        Start-Sleep -Milliseconds 600
+        if ($null -ne (Get-Content $settingsPath -Raw | ConvertFrom-Json).capture_window) { throw 'Explicit display selection did not clear window mode' }
+        Shot 'source-display-selected' | Out-Null
+        Ok 'owned window selected, identifiers omitted, restart retains mode, explicit display selection restores sharing'
+    } else {
     $homeShot = Shot '01-home'
     $homeTitle = TitleHash $homeShot
     Ok 'captured home'
@@ -273,10 +333,12 @@ try {
     [UiSmoke]::Key($script:window, 0x1B)
     }
     Shot '07-final' | Out-Null
+    }
     $client.Refresh()
     if ($client.HasExited) { Fail "client exited during the run (code $($client.ExitCode))" }
     Close-UiClient $client $script:window
 } catch {
+    if ($script:window -ne [IntPtr]::Zero) { try { Shot 'failure' | Out-Null } catch {} }
     Fail $_.Exception.Message
 } finally {
     $client.Refresh()

@@ -1,7 +1,7 @@
 ﻿<# Actual Inno failure/repair acceptance, using a private AppId and user install.
    The [Run] entry is omitted from the fixture; elevation and automatic restart
    remain separate acceptance items. Never modifies the installed Foldvia AppId. #>
-param([string]$Out='verification/local/installer-smoke')
+param([string]$Out='verification/local/installer-smoke',[switch]$StartupCleanupOnly)
 $ErrorActionPreference='Stop'
 $src=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $src
@@ -17,6 +17,10 @@ $template=Get-Content (Join-Path $src 'packaging/foldvia-client.iss') -Raw
 $identity='AppId={{6F1D0C3E-5B2A-4C8D-9E7F-1A2B3C4D5E6F}'
 if(-not $template.Contains($identity)){throw 'Installer identity changed; review fixture isolation'}
 $template=$template.Replace($identity,'AppId={{7F66B75A-F51F-4F04-BEA2-9788DD5BBD1A}')
+$startupSubkey='Software\Foldvia\Tests\InstallerStartup-'+[guid]::NewGuid().ToString('N')
+$template=$template.Replace('#define StartupRunKey "Software\Microsoft\Windows\CurrentVersion\Run"','#define StartupRunKey "'+$startupSubkey+'"')
+$startupRegistry='HKCU:\'+$startupSubkey
+
 $template=$template.Replace('..\..\assets\branding\foldvia.ico',(Join-Path $src '../assets/branding/foldvia.ico'))
 $template=$template.Replace('..\..\THIRD_PARTY_NOTICES.md',(Join-Path $src '../THIRD_PARTY_NOTICES.md'))
 $run=$template.IndexOf('[Run]');$code=$template.IndexOf('[Code]')
@@ -42,6 +46,7 @@ function RunCase($name,$arguments,$success) {
 try {
  # A successful previous run leaves its acknowledgement beside the fixture.
  if(Test-Path -LiteralPath $flag -PathType Leaf){Remove-Item -LiteralPath $flag}
+ if(-not $StartupCleanupOnly) {
  RunCase 'missing-ack' @((InnoPath 'UPDATEFLAG' $flag)) $false
  RunCase 'wrong-flag-path' @((InnoPath 'UPDATEFLAG' (Join-Path $out 'uac-ready.flag')),'/UPDATEACK=abc123') $false
  New-Item -ItemType Directory -Force $flag|Out-Null
@@ -52,6 +57,7 @@ try {
   RunCase 'client-still-running' @((InnoPath 'UPDATEFLAG' $flag),'/UPDATEACK=abc123') $false
  } finally {$mutex.Dispose()}
  if((Get-Content $flag -Raw) -ne 'abc123'){throw 'Missing exact attempt acknowledgement'}
+ }
  RunCase 'normal-install' @() $true
  $originalHash=(Get-FileHash $sourceExe).Hash
  if((Get-FileHash "$install/foldvia-client.exe").Hash -ne $originalHash){throw 'Installed binary mismatch'}
@@ -59,14 +65,29 @@ try {
  New-Item -ItemType Directory -Force $profile|Out-Null
  Set-Content "$profile/settings-sentinel.json" 'owned-profile-preservation'
  $savedHash=(Get-FileHash "$profile/settings-sentinel.json").Hash
+ if(-not $StartupCleanupOnly) {
  RunCase 'acknowledged-repair' @((InnoPath 'UPDATEFLAG' $flag),'/UPDATEACK=def456') $true
  if((Get-Content $flag -Raw) -ne 'def456'){throw 'Old acknowledgement reused'}
  if((Get-FileHash "$profile/settings-sentinel.json").Hash -ne $savedHash){throw 'External profile changed'}
+ }
  $results['installed-file-version']=(Get-Item "$install/foldvia-client.exe").VersionInfo.ProductVersion
  if($results['installed-file-version'] -ne $version){throw 'Installed metadata differs from workspace version'}
+ # Exercise only a private Run-equivalent key. The uninstaller must not
+ # remove another installation's value, then must remove its exact command.
+ New-Item -Path $startupRegistry -Force|Out-Null
+ New-ItemProperty -Path $startupRegistry -Name Foldvia -Value '"C:\other-foldvia\foldvia-client.exe" --background' -PropertyType String -Force|Out-Null
+ $uninstall=Join-Path $install 'unins000.exe'
+ $p=Start-Process $uninstall -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -WindowStyle Hidden -Wait -PassThru
+ if($p.ExitCode -ne 0 -or (Get-ItemPropertyValue $startupRegistry Foldvia) -ne '"C:\other-foldvia\foldvia-client.exe" --background'){throw 'Uninstall removed a different startup registration'}
+ RunCase 'startup-reinstall' @() $true
+ New-ItemProperty -Path $startupRegistry -Name Foldvia -Value ('"'+$install+'\foldvia-client.exe" --background') -PropertyType String -Force|Out-Null
+ $p=Start-Process $uninstall -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') -WindowStyle Hidden -Wait -PassThru
+ if($p.ExitCode -ne 0 -or $null -ne (Get-ItemProperty $startupRegistry -Name Foldvia -ErrorAction SilentlyContinue)){throw 'Uninstall retained its own startup registration'}
+ $results['startup-cleanup']='different value preserved; exact value removed'
  $results|ConvertTo-Json -Depth 5|Set-Content "$out/installer-results.json"
  'INSTALLER CASES PASS'
 } finally {
+ if(Test-Path -LiteralPath $startupRegistry){Remove-Item -LiteralPath $startupRegistry}
  $uninstall=Join-Path $install 'unins000.exe'
  if([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($install)) -ne $out){throw 'Unexpected fixture uninstall directory'}
  if(Test-Path $uninstall){$p=Start-Process $uninstall -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',(InnoPath 'LOG' (Join-Path $out 'uninstall.log'))) -WindowStyle Hidden -PassThru -Wait;if($p.ExitCode -ne 0){throw 'Owned uninstall failed'}}

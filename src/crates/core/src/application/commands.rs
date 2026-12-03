@@ -171,6 +171,8 @@ impl Actor {
                 });
             }
             Command::Save(settings) => {
+                let video_changed = crate::video::Options::from(&settings)
+                    != crate::video::Options::from(&self.settings);
                 if let Err(e) = settings.validate().map_err(error).and_then(|_| {
                     save_settings(&self.root.join("settings.json"), &settings).map_err(error)
                 }) {
@@ -187,6 +189,12 @@ impl Actor {
                 if scope_changed {
                     self.begin_scope();
                     return;
+                }
+                if video_changed {
+                    let options = crate::video::Options::from(&self.settings);
+                    for session in self.sessions.values().filter(|s| s.view.desktop) {
+                        session.video_options.send_replace(options.clone());
+                    }
                 }
                 if let Some(lan) = &self.lan {
                     lan.set_blocked(self.settings.block_incoming);

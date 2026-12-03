@@ -43,8 +43,25 @@ public static class UiSmoke {
   [DllImport("user32.dll", EntryPoint="GetWindowThreadProcessId")] public static extern uint Pid(IntPtr h, out uint pid);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr h);
+  delegate bool MonitorProc(IntPtr monitor,IntPtr dc,IntPtr bounds,IntPtr data);
+  [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc,IntPtr clip,MonitorProc callback,IntPtr data);
   public delegate bool EnumProc(IntPtr h, IntPtr l);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  public static int CaptureChoiceIndex(IntPtr target) {
+    int index=1; bool found=false;
+    if(!EnumDisplayMonitors(IntPtr.Zero,IntPtr.Zero,(m,d,r,l)=>{index++;return true;},IntPtr.Zero)) throw new InvalidOperationException("Monitor enumeration failed");
+    EnumWindows((h,l)=>{
+      int length=GetWindowTextLength(h); uint owner;
+      if(!IsWindowVisible(h)||length<=0||length>4096||Pid(h,out owner)==0) return true;
+      var title=new System.Text.StringBuilder(length+1); if(GetWindowText(h,title,length+1)<=0) return true;
+      if(h==target){found=true;return false;}
+      index++; return true;
+    },IntPtr.Zero);
+    if(!found&&target!=IntPtr.Zero)throw new InvalidOperationException("Owned source window missing from catalog");
+    return index;
+  }
+  public static int CaptureChoiceCount(){return CaptureChoiceIndex(IntPtr.Zero);}
   public static void Init(){ SetProcessDpiAwarenessContext((IntPtr)(-4)); }
   public static double Scale(IntPtr h){ return LogicalScale > 0 ? LogicalScale : GetDpiForWindow(h)/96.0; }
   public static string Size(IntPtr h){ RECT r; GetWindowRect(h,out r); return (r.Right-r.Left) + "x" + (r.Bottom-r.Top); }
@@ -132,6 +149,12 @@ public static class UiSmoke {
     if(SendInput((uint)input.Length,input,Marshal.SizeOf(typeof(INPUT)))!=input.Length)
       throw new InvalidOperationException("Owned client Unicode input failed");
     System.Threading.Thread.Sleep(200);
+  }
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessage(string name);
+  public static IntPtr Tray(uint pid){
+    IntPtr found=IntPtr.Zero;
+    EnumWindows((h,l)=>{uint owner;Pid(h,out owner);var name=new System.Text.StringBuilder(128);GetClassName(h,name,128);if(owner==pid && name.ToString()=="FoldviaTray"){found=h;return false;}return true;},IntPtr.Zero);
+    return found;
   }
   public static IntPtr Find(uint pid){
     IntPtr found = IntPtr.Zero;

@@ -8,7 +8,7 @@ pub(super) enum FileRequest {
         id: TransferId,
         kind: TransferKind,
         local: PathBuf,
-        remote: String,
+        remote: Option<String>,
         control: Transfer,
     },
 }
@@ -63,9 +63,12 @@ impl Actor {
                     return;
                 }
                 let (kind, local, remote) = match action {
-                    FileAction::Upload { local, remote } => (TransferKind::Upload, local, remote),
+                    FileAction::Upload { local, remote } => {
+                        (TransferKind::Upload, local, Some(remote))
+                    }
+                    FileAction::UploadToDesktop { local } => (TransferKind::Upload, local, None),
                     FileAction::Download { remote, local } => {
-                        (TransferKind::Download, local, remote)
+                        (TransferKind::Download, local, Some(remote))
                     }
                     _ => unreachable!(),
                 };
@@ -265,12 +268,18 @@ async fn run_controller(
                                 .map_err(error)?,
                             gate,
                         );
-                        let result = match kind {
-                            TransferKind::Upload => {
+                        let result = match (kind, remote) {
+                            (TransferKind::Upload, Some(remote)) => {
                                 client.upload_monitored(&local, remote, &control).await
                             }
-                            TransferKind::Download => {
+                            (TransferKind::Upload, None) => {
+                                client.upload_to_desktop_monitored(&local, &control).await
+                            }
+                            (TransferKind::Download, Some(remote)) => {
                                 client.download_monitored(remote, &local, &control).await
+                            }
+                            (TransferKind::Download, None) => {
+                                Err(crate::files::FileError::Protocol)
                             }
                         }
                         .map_err(error);

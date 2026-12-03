@@ -166,7 +166,7 @@ async fn status(State(state): State<AppState>) -> Json<Status> {
         capabilities: vec![
             "accounts-v3".into(),
             "devices-v3".into(),
-            "sessions-v5".into(),
+            "sessions-v6".into(),
         ],
     })
 }

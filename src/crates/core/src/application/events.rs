@@ -601,12 +601,19 @@ impl Actor {
                     Err(e) => format!("请求处理失败：{e}"),
                 };
             }
-            Event::AudioNotice(id, notice) => {
+            Event::MediaNotice(id, notice) => {
                 let Some(session) = self.sessions.get_mut(&id) else {
                     return;
                 };
                 let incoming = session.view.incoming;
                 match notice {
+                    crate::video::Notice::DroppedFile(file) => match file {
+                        Ok(local) if !incoming => {
+                            self.file_command(id, FileAction::UploadToDesktop { local })
+                        }
+                        Err(error) => self.snapshot.status = error,
+                        _ => {}
+                    },
                     crate::video::Notice::AudioRevoked => {
                         // The media runtime already stopped the stream: the view
                         // must follow, otherwise the UI keeps showing an active

@@ -116,6 +116,7 @@ pub fn start(
 }
 struct Session {
     media_commands: mpsc::Sender<crate::video::Command>,
+    video_options: watch::Sender<crate::video::Options>,
     connection: quinn::Connection,
     termination: Arc<crate::peer::LocalTermination>,
     view: SessionView,
@@ -210,7 +211,7 @@ enum Event {
     Policy(bool, Result<(), ServiceError>),
     RetryPolicy,
     Decision(SessionId, Result<(), String>),
-    AudioNotice(SessionId, crate::video::Notice),
+    MediaNotice(SessionId, crate::video::Notice),
     ClipboardUnavailable(SessionId, String),
     Rotated(bool, Result<(), String>),
     Files(SessionId, FileCommand, Result<FileReply, String>),
@@ -453,6 +454,7 @@ mod tests {
         let (media_commands, _) = mpsc::channel(1);
         let control = Transfer::default();
         let session = Session {
+            video_options: tokio::sync::watch::channel(crate::video::Options::default()).0,
             media_commands,
             connection: local.clone(),
             termination: termination.clone(),

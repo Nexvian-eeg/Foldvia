@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub const VERSION: u16 = 5;
-pub const ALPN: &[u8] = b"remotelink/5";
+pub const VERSION: u16 = 6;
+pub const ALPN: &[u8] = b"remotelink/6";
 /// Availability failure may request fresh authorization; ordinary end (0) and
 /// identity/authorization failure (2) must never trigger automatic reconnect.
 pub const NETWORK_UNAVAILABLE_CLOSE_CODE: u32 = 4;

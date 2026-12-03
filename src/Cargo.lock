@@ -1662,7 +1662,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "foldvia-client"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "foldvia-core",
  "foldvia-platform",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "bytes",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-media"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "foldvia-protocol",
@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-platform"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "clipboard-win",
@@ -1738,7 +1738,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-protocol"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "ed25519-dalek",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-release-tool"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "foldvia-core",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-server"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "axum",
@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "foldvia-transport"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "chacha20poly1305",
@@ -2450,9 +2450,11 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
+ "system-configuration",
  "tokio",
  "tower-service",
  "tracing",
+ "windows-registry",
 ]
 
 [[package]]
@@ -5868,6 +5870,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "system-configuration"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a13f3d0daba03132c0aa9767f98351b3488edc2c100cda2d2ec2b04f3d8d3c8b"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation",
+ "system-configuration-sys",
+]
+
+[[package]]
+name = "system-configuration-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e1d1b10ced5ca923a1fcb8d03e96b8d3268065d724548c0211415ff6ac6bac4"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
 name = "taffy"
 version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7038,6 +7061,17 @@ checksum = "6e2e40844ac143cdb44aead537bbf727de9b044e107a0f1220392177d15b0f26"
 dependencies = [
  "windows-core",
  "windows-link",
+]
+
+[[package]]
+name = "windows-registry"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02752bf7fbdcce7f2a27a742f798510f3e5ad88dbe84871e5168e2120c3d5720"
+dependencies = [
+ "windows-link",
+ "windows-result",
+ "windows-strings",
 ]
 
 [[package]]

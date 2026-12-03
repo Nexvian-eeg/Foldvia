@@ -51,7 +51,7 @@ jobs:
           - 使用 `FOLDVIA_DATA` 指定私有数据目录；旧 `REMOTELINK_RUST_DATA` 仍兼容。
 
           ## 协议兼容
-          - 线协议 v5。客户端与服务端必须使用同一构建版本。
+          - 线协议 v6。客户端与服务端必须使用同一构建版本。
           - 本版本不与协议 v3/v4 或旧 .NET 服务端兼容。
 
           ## 说明
@@ -140,7 +140,7 @@ jobs:
             "1. 运行 Foldvia-Setup-$version-x64.exe 安装（推荐，支持应用内自动更新）。",
             "2. 或解压后直接运行 foldvia-client.exe 作为便携版。",
             "3. 更新检查仅访问 GitHub 正式 Release，安装包校验 SHA-256 与 Ed25519 签名。",
-            "线协议 v5，客户端与服务端必须使用同一版本。"
+            "线协议 v6，客户端与服务端必须使用同一版本。"
           ) -join "`n"
           $serverReadme = @(
             "Foldvia 折距 $version — Windows 服务端",
@@ -197,7 +197,7 @@ jobs:
           Foldvia 折距 $version — Linux x64 服务端
           构建环境：Ubuntu 24.04，$(getconf GNU_LIBC_VERSION)。运行环境需兼容该 GNU libc 构建。
           设置 FOLDVIA_DATA（目录权限 0700）后运行 ./foldvia-server。
-          HTTP 仅监听回环地址，HTTPS 由反向代理提供。线协议 v5。
+          HTTP 仅监听回环地址，HTTPS 由反向代理提供。线协议 v6。
           EOF
           tar -C artifacts -czf artifacts/Foldvia-server-linux-x64.tar.gz Foldvia-server-linux-x64
           cd artifacts

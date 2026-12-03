@@ -91,7 +91,7 @@ mod error_tests {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Source {
     #[default]
     PrimaryDisplay,
@@ -146,12 +146,20 @@ impl Source {
     }
 }
 
-/// Immutable configuration captured when a session is committed. Settings
-/// changes do not alter an already authorized share or an in-flight codec open.
-#[derive(Clone, Debug, Default)]
+/// Initial configuration and latest local intent. The media owner serializes
+/// changes with negotiation; native workers never read mutable UI settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub source: Source,
     pub request: foldvia_protocol::video::VideoRequest,
+}
+impl From<&crate::Settings> for Options {
+    fn from(settings: &crate::Settings) -> Self {
+        Self {
+            source: Source::from(settings),
+            request: settings.video,
+        }
+    }
 }
 /// Application-owned native services shared across authorized sessions.
 #[derive(Clone, Default)]
@@ -162,9 +170,10 @@ pub struct Services {
 }
 /// Session-level audio events that need the application's authorization UI.
 /// Audio data itself never crosses this boundary.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Notice {
     AudioRevoked,
+    DroppedFile(Result<std::path::PathBuf, String>),
 }
 pub enum Command {
     RetryAudio,
@@ -176,6 +185,7 @@ pub struct Runtime {
     pub services: Services,
     pub commands: Option<tokio::sync::mpsc::Receiver<Command>>,
     pub notices: Option<tokio::sync::mpsc::Sender<Notice>>,
+    pub updates: Option<tokio::sync::watch::Receiver<Options>>,
 }
 
 #[cfg(all(test, windows))]
@@ -233,6 +243,7 @@ mod tests {
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct VideoStatus {
+    pub cursor: Option<foldvia_protocol::video::CursorState>,
     pub codec: Option<foldvia_protocol::video::VideoCodec>,
     pub audio: bool,
     pub audio_generation: u32,

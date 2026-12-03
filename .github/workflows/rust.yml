@@ -74,5 +74,7 @@ jobs:
         run: cargo test --locked -p foldvia-server -p foldvia-core -p foldvia-media -p foldvia-transport -p foldvia-protocol -p foldvia-platform --lib
       - name: Test authorization and real dual-plane sockets
         run: cargo test --locked -p foldvia-server --test device_authorization --test dual_plane --test file_preflight --test file_cancellation --test server_restart
+      - name: Test portable persisted preferences
+        run: cargo test --locked -p foldvia-core --test preferences
       - name: Build Linux release server
         run: cargo build --locked --release -p foldvia-server

@@ -11,6 +11,7 @@ pub mod file_dialog;
 pub mod filesystem;
 pub mod input;
 pub mod shell;
+pub mod startup;
 pub mod vault;
 #[cfg(windows)]
 #[path = "windows/mod.rs"]

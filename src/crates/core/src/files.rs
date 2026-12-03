@@ -469,8 +469,38 @@ impl FileClient {
         destination: String,
         transfer: &Transfer,
     ) -> Result<u64, FileError> {
+        self.upload_at(source, Some(destination), transfer).await
+    }
+    /// A local drop gesture selects the file; only the peer's desktop directory
+    /// is resolved remotely. Uses the same cancellation and atomic upload path.
+    pub async fn upload_to_desktop_monitored(
+        &mut self,
+        source: &Path,
+        transfer: &Transfer,
+    ) -> Result<u64, FileError> {
+        self.upload_at(source, None, transfer).await
+    }
+    async fn upload_at(
+        &mut self,
+        source: &Path,
+        destination: Option<String>,
+        transfer: &Transfer,
+    ) -> Result<u64, FileError> {
         let result = transfer
-            .run(self.upload_body(source, destination, transfer))
+            .run(async {
+                let destination = match destination {
+                    Some(path) => path,
+                    None => {
+                        let FileReply::Desktop { path } =
+                            self.command(&FileCommand::Desktop).await?
+                        else {
+                            return Err(FileError::Protocol);
+                        };
+                        upload_path(&path, source)?
+                    }
+                };
+                self.upload_body(source, destination, transfer).await
+            })
             .await;
         if matches!(result, Err(FileError::Cancelled)) {
             self.stream.abort();

@@ -120,6 +120,8 @@ pub struct WindowSelection {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub close_to_tray: bool,
     /// Application send admission cap in Mbps; zero leaves paths uncapped.
     #[serde(default)]
     pub upload_limit_mbps: u32,
@@ -170,6 +172,7 @@ where
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            close_to_tray: false,
             upload_limit_mbps: 0,
             lan_only: false,
             selected: ServerEndpoint::official(),

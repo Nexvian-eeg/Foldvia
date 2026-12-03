@@ -23,7 +23,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{sync::mpsc, task::JoinSet};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinSet,
+};
 const MEDIA_TIMEOUT: Duration = Duration::from_secs(5);
 /// A control message may wait for a briefly stalled reliable stream, but a
 /// permanently stuck one has to end the session instead of hiding the fault.
@@ -181,6 +184,13 @@ impl ReceiverStats {
 struct Session {
     commands: Option<mpsc::Receiver<super::Command>>,
     notices: Option<mpsc::Sender<super::Notice>>,
+    updates: Option<watch::Receiver<Options>>,
+    desired_request: VideoRequest,
+    pending_request: Option<(u64, VideoRequest, Instant)>,
+    request_revision: u64,
+    pending_reconfigure: Option<bool>,
+    cursor_shapes: Vec<CursorShape>,
+    cursor_state: Option<CursorState>,
     audio: audio::Audio,
     link: Arc<MediaLink>,
     peer: Arc<ConnectedPeer>,
@@ -235,6 +245,7 @@ struct Session {
 }
 enum Input {
     Command(Option<super::Command>),
+    Configure(Option<Options>),
     Audio(audio::Event),
     Control(Result<VideoControl, TransportError>),
     Packet(Result<ReceivedDatagram, foldvia_transport::TransportError>),
@@ -256,12 +267,13 @@ pub async fn run(
     if !peer.permissions().control {
         return Err("会话未获桌面访问授权。".into());
     }
+    let options = runtime
+        .updates
+        .as_ref()
+        .map(|updates| updates.borrow().clone())
+        .unwrap_or(options);
     options.request.validate().map_err(|e| e.to_string())?;
     let host = peer.role() == foldvia_protocol::signaling::SessionRole::Host;
-    if host {
-        gate.media_limit(options.request.bitrate as u64 / 8 * 14 / 10)
-            .map_err(|e| e.to_string())?;
-    }
     let (tx, mut outgoing) = mpsc::channel::<VideoControl>(8);
     let (input, mut received) = mpsc::channel(8);
     let mut jobs = JoinSet::new();
@@ -293,6 +305,13 @@ pub async fn run(
     let mut session = Session {
         commands: runtime.commands,
         notices: runtime.notices,
+        updates: runtime.updates,
+        desired_request: options.request,
+        pending_request: None,
+        request_revision: 0,
+        pending_reconfigure: None,
+        cursor_shapes: Vec::new(),
+        cursor_state: None,
         audio: audio::Audio::new(runtime.services.audio, peer.permissions().audio, host),
         link: peer.media().map_err(|e| e.to_string())?.clone(),
         stats: ReceiverStats::new(now, peer.connection.stats().udp_rx.bytes),
@@ -397,7 +416,43 @@ pub async fn run(
     result
 }
 impl Session {
-    async fn audio_notice(&self, notice: super::Notice) {
+    fn reconfigure(&mut self, reopen: bool) -> Result<(), VideoError> {
+        if self.phase == Phase::Idle {
+            return Ok(());
+        }
+        if self.source_initializing {
+            self.pending_reconfigure = Some(self.pending_reconfigure.unwrap_or(false) || reopen);
+            return Ok(());
+        }
+        if self.phase != Phase::Paused {
+            self.generation = self.generation.checked_add(1).ok_or("视频代次溢出。")?;
+            self.open_source(!reopen)?;
+        }
+        Ok(())
+    }
+    async fn configure_viewer(&mut self) -> Result<(), VideoError> {
+        if self.pending_request.is_none()
+            && self.desired_request != self.request
+            && matches!(self.phase, Phase::Streaming | Phase::Paused)
+        {
+            let revision = self
+                .request_revision
+                .checked_add(1)
+                .ok_or("画质修订号溢出。")?;
+            self.send_control(VideoControl::Configure {
+                revision,
+                request: self.desired_request,
+            })
+            .await?;
+            self.pending_request = Some((revision, self.desired_request, Instant::now()));
+            if self.phase != Phase::Paused {
+                self.phase = Phase::Starting;
+                self.phase_at = Instant::now();
+            }
+        }
+        Ok(())
+    }
+    async fn media_notice(&self, notice: super::Notice) {
         if let Some(sender) = &self.notices {
             let _ = sender.send(notice).await;
         }
@@ -460,6 +515,9 @@ impl Session {
                 event=self.worker.events.recv()=>Input::Codec(event),
                 audio=self.audio.event()=>Input::Audio(audio),
                 command=async {match &mut self.commands {Some(commands)=>commands.recv().await,None=>std::future::pending().await}}=>Input::Command(command),
+                configuration=async {match &mut self.updates {Some(updates)=>{
+                    if updates.changed().await.is_ok() {Some(updates.borrow_and_update().clone())} else {None}
+                },None=>std::future::pending().await}}=>Input::Configure(configuration),
                 _=ticker.tick()=>Input::Tick,
                 _=tokio::time::sleep_until(ready.into()),if !self.outbound.is_empty()=>Input::Send,
                 _=self.peer.connection.closed()=>Input::Closed,
@@ -469,6 +527,19 @@ impl Session {
                 }
             };
             match input {
+                Input::Configure(Some(options)) => {
+                    options.request.validate().map_err(|e| e.to_string())?;
+                    if self.host {
+                        if options.source != self.source {
+                            self.source = options.source;
+                            self.reconfigure(true)?;
+                        }
+                    } else {
+                        self.desired_request = options.request;
+                        self.configure_viewer().await?;
+                    }
+                }
+                Input::Configure(None) => self.updates = None,
                 Input::Command(Some(command)) => {
                     self.command(command).await?;
                 }
@@ -582,7 +653,7 @@ impl Session {
                 let enabled = self.audio.enabled();
                 self.audio.control(audio, &self.control)?;
                 if enabled && !self.audio.enabled() {
-                    self.audio_notice(super::Notice::AudioRevoked).await;
+                    self.media_notice(super::Notice::AudioRevoked).await;
                 }
             }
             VideoControl::InputStatus {
@@ -606,8 +677,14 @@ impl Session {
                 }
             }
             VideoControl::Stop => return Ok(false),
-            VideoControl::Capabilities { decoders } if self.host && self.phase == Phase::Idle => {
+            VideoControl::Capabilities { decoders, cursors }
+                if self.host && self.phase == Phase::Idle =>
+            {
                 self.codecs = VideoCodec::negotiate(&decoders).map_err(|e| e.to_string())?;
+                if cursors.len() > 16 {
+                    return Err("光标能力列表无效。".into());
+                }
+                self.cursor_shapes = cursors;
             }
             VideoControl::RejectFormat { generation, codec }
                 if self.host
@@ -624,11 +701,16 @@ impl Session {
                 self.generation = self.generation.checked_add(1).ok_or("视频代次溢出。")?;
                 self.open_source(true)?;
             }
+            VideoControl::RejectFormat { generation, .. }
+                if self.host && generation > 0 && generation < self.generation => {}
             VideoControl::Start(request)
                 if self.host && self.phase == Phase::Idle && !self.codecs.is_empty() =>
             {
                 request.validate().map_err(|e| e.to_string())?;
                 self.request = request;
+                self.gate
+                    .media_limit(request.bitrate as u64 / 8 * 14 / 10)
+                    .map_err(|e| e.to_string())?;
                 self.generation = 1;
                 self.media = Some(
                     MediaSession::new(1, 1, MediaKind::H264, now)
@@ -636,6 +718,31 @@ impl Session {
                         .map_err(|e| e.to_string())?,
                 );
                 self.open_source(false)?;
+            }
+            VideoControl::Configure { revision, request }
+                if self.host && self.phase != Phase::Idle =>
+            {
+                request.validate().map_err(|e| e.to_string())?;
+                if self.request_revision.checked_add(1) != Some(revision) {
+                    return Err("画质修订号无效。".into());
+                }
+                self.request_revision = revision;
+                self.request = request;
+                self.gate
+                    .media_limit(request.bitrate as u64 / 8 * 14 / 10)
+                    .map_err(|e| e.to_string())?;
+                self.reconfigure(false)?;
+            }
+            VideoControl::Cursor { generation, state } if !self.host => {
+                if generation == 0 || generation > self.generation {
+                    return Err("光标属于尚未协商的视频配置。".into());
+                }
+                if generation == self.generation {
+                    self.worker.set_cursor(generation, state);
+                }
+            }
+            VideoControl::CursorFallback if self.host => {
+                self.worker.cursor_fallback();
             }
             VideoControl::Ready { generation } if self.host && generation < self.generation => {}
             VideoControl::Ready { generation }
@@ -652,8 +759,17 @@ impl Session {
                 self.delivery = MediaDelivery::new(self.started.elapsed().as_micros() as u64);
                 self.audio.start(&self.control)?;
             }
-            VideoControl::Format(format) if !self.host => {
-                format.validate(self.request).map_err(|e| e.to_string())?;
+            VideoControl::Format { revision, format } if !self.host => {
+                let request = if revision == self.request_revision {
+                    self.request
+                } else if let Some((pending, request, _)) = self.pending_request
+                    && pending == revision
+                {
+                    request
+                } else {
+                    return Err("视频配置对应的画质修订号无效。".into());
+                };
+                format.validate(request).map_err(|e| e.to_string())?;
                 if !self.codecs.contains(&format.codec) {
                     return Err("对方选择了未声明的解码格式。".into());
                 }
@@ -661,6 +777,11 @@ impl Session {
                 // without publishing a format. Freshness requires monotonicity.
                 if format.generation <= self.generation {
                     return Err("视频配置代次过期。".into());
+                }
+                if revision != self.request_revision {
+                    self.request = request;
+                    self.request_revision = revision;
+                    self.pending_request = None;
                 }
                 if let Some(media) = &mut self.media {
                     media
@@ -675,14 +796,17 @@ impl Session {
                 }
                 self.media.as_mut().unwrap().set_demand(0, now);
                 self.generation = format.generation;
+                self.cursor_state = None;
                 self.stats.media_echo = None;
                 self.input_blocked = None;
                 self.codec_bytes = 0;
                 // FIFO format replacement already drains the old decoder.
                 // Atomic recovery here would recreate the old MFT immediately
                 // before replacing it, doubling GPU setup on every resize.
-                self.worker
-                    .send(codec::Command::ViewerFormat(format.clone()))?;
+                self.worker.send(codec::Command::ViewerFormat {
+                    format: format.clone(),
+                    files: self.peer.permissions().files && self.notices.is_some(),
+                })?;
                 self.format = Some(format);
                 if self.phase != Phase::Paused {
                     self.phase = Phase::Starting;
@@ -754,9 +878,11 @@ impl Session {
                 request,
                 source: self.source.clone(),
                 codecs: self.codecs.clone(),
+                cursors: self.cursor_shapes.clone(),
             }
         };
         self.worker.send(command)?;
+        self.cursor_state = None;
         self.source_initializing = true;
         self.desired_bitrate = request.bitrate;
         self.phase = Phase::Starting;
@@ -939,16 +1065,19 @@ impl Session {
     async fn codec(&mut self, event: codec::Event) -> Result<bool, VideoError> {
         let now = Instant::now();
         match event {
-            codec::Event::Decoders(decoders) if !self.host => {
+            codec::Event::Decoders(decoders, cursors) if !self.host => {
                 if decoders.is_empty() {
                     return Err("本机没有可用的硬件解码器。".into());
                 }
                 self.codecs = decoders.clone();
-                self.send_control(VideoControl::Capabilities { decoders })
+                self.send_control(VideoControl::Capabilities { decoders, cursors })
                     .await?;
                 self.send_control(VideoControl::Start(self.request)).await?;
             }
             codec::Event::ViewerRejected { generation, codec } if !self.host => {
+                if generation < self.generation {
+                    return Ok(true);
+                }
                 if generation != self.generation {
                     return Err("无效解码失败代次。".into());
                 }
@@ -981,18 +1110,24 @@ impl Session {
                 return Ok(false);
             }
             codec::Event::Format(format) if self.host => {
-                format.validate(self.request).map_err(|e| e.to_string())?;
-                if !self.codecs.contains(&format.codec) {
-                    return Err("对方选择了未声明的解码格式。".into());
-                }
                 if format.generation < self.generation {
                     return Ok(true);
                 }
                 self.source_initializing = false;
                 self.capture_counts = None;
                 if self.phase == Phase::Paused {
+                    self.pending_reconfigure = None;
                     self.worker.send(codec::Command::PauseSource)?;
                     return Ok(true);
+                }
+                if let Some(reopen) = self.pending_reconfigure.take() {
+                    self.generation = self.generation.checked_add(1).ok_or("视频代次溢出。")?;
+                    self.open_source(!reopen)?;
+                    return Ok(true);
+                }
+                format.validate(self.request).map_err(|e| e.to_string())?;
+                if !self.codecs.contains(&format.codec) {
+                    return Err("对方选择了未声明的解码格式。".into());
                 }
                 if format.generation != self.generation || self.phase != Phase::Starting {
                     return Err("GPU 返回无效配置。".into());
@@ -1010,8 +1145,11 @@ impl Session {
                         .register_stream(1, self.generation, format.codec.media_kind())
                         .map_err(|e| e.to_string())?;
                 }
-                self.send_control(VideoControl::Format(format.clone()))
-                    .await?;
+                self.send_control(VideoControl::Format {
+                    revision: self.request_revision,
+                    format: format.clone(),
+                })
+                .await?;
                 self.input_blocked = None;
                 self.desired_bitrate = format.bitrate;
                 self.format = Some(format);
@@ -1026,6 +1164,7 @@ impl Session {
                         self.phase = Phase::Streaming;
                     }
                     self.phase_at = now;
+                    self.configure_viewer().await?;
                 }
             }
             codec::Event::ViewerPaused(paused) if !self.host => {
@@ -1044,6 +1183,28 @@ impl Session {
                     Phase::Starting
                 };
                 self.phase_at = now;
+                if let Some((_, _, since)) = &mut self.pending_request {
+                    *since = now;
+                }
+                self.configure_viewer().await?;
+            }
+            codec::Event::Cursor { generation, state } if self.host => {
+                if generation == self.generation && self.phase == Phase::Streaming {
+                    self.send_control(VideoControl::Cursor { generation, state })
+                        .await?;
+                    self.cursor_state = Some(state);
+                }
+            }
+            codec::Event::CursorApplied { generation, state }
+                if !self.host && generation == self.generation =>
+            {
+                self.cursor_state = Some(state);
+            }
+            codec::Event::DroppedFile(file) if !self.host && self.peer.permissions().files => {
+                self.media_notice(super::Notice::DroppedFile(file)).await;
+            }
+            codec::Event::CursorUnsupported if !self.host => {
+                self.send_control(VideoControl::CursorFallback).await?;
             }
             codec::Event::Presented {
                 sequence,
@@ -1220,6 +1381,13 @@ impl Session {
             );
         }
         let now = Instant::now();
+        if self.phase != Phase::Paused
+            && self
+                .pending_request
+                .is_some_and(|(_, _, since)| now.duration_since(since) > Duration::from_secs(10))
+        {
+            return Err("画质切换确认超时。".into());
+        }
         let path_generation = self.peer.path_generation();
         if self.path_generation != path_generation {
             self.path_generation = path_generation;
@@ -1345,6 +1513,7 @@ impl Session {
                 };
                 let budget = self.media.as_ref().map(|m| m.budget(now));
                 let _ = self.status.try_send(VideoStatus {
+                    cursor: self.cursor_state,
                     codec: self.format.as_ref().map(|f| f.codec),
                     path_send_failures: self.link.path_send_failures(),
                     audio: self.audio.active(),

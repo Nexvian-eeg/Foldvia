@@ -94,7 +94,7 @@ impl ServiceClient {
         if status.protocol != VERSION
             || status.server != ServerId::of_key(&key)
             || expected.is_some_and(|id| id != status.server)
-            || !status.capabilities.iter().any(|c| c == "sessions-v5")
+            || !status.capabilities.iter().any(|c| c == "sessions-v6")
         {
             return Err(ServiceError::Identity);
         }

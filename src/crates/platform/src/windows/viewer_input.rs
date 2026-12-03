@@ -10,6 +10,8 @@ use windows::Win32::{
     UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
 pub(super) struct ViewerInput {
+    pub dropped: Option<Result<std::path::PathBuf, String>>,
+    pub cursor: foldvia_protocol::video::CursorShape,
     pub source: (u32, u32),
     pub queue: VecDeque<InputEvent>,
     pub overflow: bool,
@@ -19,6 +21,8 @@ pub(super) struct ViewerInput {
 impl ViewerInput {
     pub fn new(source: (u32, u32)) -> Self {
         Self {
+            dropped: None,
+            cursor: foldvia_protocol::video::CursorShape::Embedded,
             source,
             queue: VecDeque::new(),
             overflow: false,
@@ -101,6 +105,63 @@ pub(super) unsafe fn message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
         return false;
     }
     let state = unsafe { &*(raw as *const RefCell<ViewerInput>) };
+    if message == WM_DROPFILES {
+        use std::os::windows::ffi::OsStringExt;
+        use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+        struct Drop(HDROP);
+        impl std::ops::Drop for Drop {
+            fn drop(&mut self) {
+                unsafe {
+                    DragFinish(self.0);
+                }
+            }
+        }
+        let drop = Drop(HDROP(wparam.0 as *mut _));
+        let result = (|| {
+            if unsafe { DragQueryFileW(drop.0, u32::MAX, None) } != 1 {
+                return Err("请每次拖入一个文件；目录请使用文件页面传输。".into());
+            }
+            let len = unsafe { DragQueryFileW(drop.0, 0, None) };
+            if len == 0 || len > 32767 {
+                return Err("拖入的文件路径无效。".into());
+            }
+            let mut path = vec![0u16; len as usize + 1];
+            if unsafe { DragQueryFileW(drop.0, 0, Some(&mut path)) } != len {
+                return Err("无法读取拖入的文件路径。".into());
+            }
+            path.truncate(len as usize);
+            Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(
+                &path,
+            )))
+        })();
+        state.borrow_mut().dropped = Some(result);
+        return true;
+    }
+    if message == WM_SETCURSOR && lparam.0 as u16 == HTCLIENT as u16 {
+        let mut rect = RECT::default();
+        let mut point = POINT::default();
+        if unsafe { GetClientRect(hwnd, &mut rect) }.is_ok()
+            && unsafe { GetCursorPos(&mut point) }.is_ok()
+            && unsafe { ScreenToClient(hwnd, &mut point) }.as_bool()
+        {
+            let input = state.borrow();
+            let inside = Viewport::fit(
+                input.source,
+                (rect.right.max(0) as u32, rect.bottom.max(0) as u32),
+            )
+            .and_then(|v| v.point(point.x, point.y, false))
+            .is_some();
+            let shape = if inside {
+                input.cursor
+            } else {
+                foldvia_protocol::video::CursorShape::Arrow
+            };
+            unsafe {
+                SetCursor(super::cursor::handle(shape));
+            }
+            return true;
+        }
+    }
     if matches!(
         message,
         WM_KILLFOCUS | WM_CANCELMODE | WM_CAPTURECHANGED | WM_CLOSE | WM_SIZE | WM_ENTERSIZEMOVE
@@ -244,6 +305,72 @@ pub(super) unsafe fn message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: L
 mod tests {
     use super::*;
     use foldvia_protocol::input::Point;
+    #[test]
+    fn native_file_drop_retains_only_the_explicit_local_selection() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::{System::Memory::*, UI::Shell::DROPFILES};
+        let window = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("STATIC"),
+                None,
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let state = RefCell::new(ViewerInput::new((100, 100)));
+        unsafe {
+            SetWindowLongPtrW(window, GWLP_USERDATA, std::ptr::from_ref(&state) as isize);
+        }
+        let path = std::env::temp_dir().join("Foldvia-本机拖入.bin");
+        let wide = path
+            .as_os_str()
+            .encode_wide()
+            .chain([0, 0])
+            .collect::<Vec<_>>();
+        let header = DROPFILES {
+            pFiles: std::mem::size_of::<DROPFILES>() as u32,
+            fWide: windows::core::BOOL(1),
+            ..Default::default()
+        };
+        let memory = unsafe {
+            GlobalAlloc(
+                GMEM_MOVEABLE,
+                std::mem::size_of::<DROPFILES>() + wide.len() * 2,
+            )
+            .unwrap()
+        };
+        let bytes = unsafe { GlobalLock(memory) };
+        assert!(!bytes.is_null());
+        unsafe {
+            std::ptr::write(bytes.cast::<DROPFILES>(), header);
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr(),
+                bytes.cast::<u8>().add(header.pFiles as usize).cast::<u16>(),
+                wide.len(),
+            );
+            let _ = GlobalUnlock(memory);
+            assert!(message(
+                window,
+                WM_DROPFILES,
+                WPARAM(memory.0 as usize),
+                LPARAM(0)
+            ));
+        }
+        assert_eq!(state.borrow_mut().dropped.take().unwrap().unwrap(), path);
+        unsafe {
+            SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+            DestroyWindow(window).unwrap();
+        }
+    }
     #[test]
     fn native_extra_info_excludes_only_this_process_injection() {
         struct ExtraInfo(LPARAM);

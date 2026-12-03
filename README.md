@@ -72,7 +72,7 @@ $env:FOLDVIA_BIND = '127.0.0.1:47991'
 
 旧 `REMOTELINK_RUST_*` / `REMOTELINK_*` 变量仍作为兼容回退读取。客户端可用 `--data-dir <绝对路径>` 指定独立配置目录，`--inspect-platform` 检查平台与显示器，`--version` 打印版本。
 
-线协议为 **5**（ALPN `remotelink/5`）。HTTP API 路径仍使用 `/remotelink/v4/...` 命名空间，这是既有 URL 契约而非品牌名；协议标识、加密上下文和数据目录格式保持不变。新旧构建必须两端同步更新。
+线协议为 **6**（ALPN `remotelink/6`）。HTTP API 路径仍使用 `/remotelink/v4/...` 命名空间，这是既有 URL 契约而非品牌名；协议标识、加密上下文和数据目录格式保持不变。新旧构建必须两端同步更新。
 
 ## 软件更新
 

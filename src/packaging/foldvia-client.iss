@@ -5,6 +5,7 @@
 #define AppExeName "foldvia-client.exe"
 #define AppPublisher "Foldvia"
 #define AppUrl "https://github.com/Nexvian-eeg/Foldvia"
+#define StartupRunKey "Software\Microsoft\Windows\CurrentVersion\Run"
 
 #ifndef AppVersion
   #error AppVersion must be supplied from the Cargo workspace version
@@ -72,6 +73,20 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall runasoriginaluser
 
 [Code]
+// Remove only this installation's registration for the uninstalling user.
+// Other installations/users are not rewritten by a machine-wide uninstaller.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Value: String;
+  Expected: String;
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  Expected := '"' + ExpandConstant('{app}\{#AppExeName}') + '" --background';
+  if RegQueryStringValue(HKCU, '{#StartupRunKey}', 'Foldvia', Value) and
+     (CompareText(Value, Expected) = 0) then
+    RegDeleteValue(HKCU, '{#StartupRunKey}', 'Foldvia');
+end;
+
 // The client starts Setup with normal user rights; Setup raises UAC itself.
 // `/UPDATEFLAG=` asks Setup to acknowledge approval with the per-attempt
 // `/UPDATEACK=` token so the client can exit. The flag is only written next to
