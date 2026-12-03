@@ -8,10 +8,17 @@ on:
   schedule:
     - cron: '0 18 * * 0'
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Platform to validate
+        type: choice
+        default: all
+        options: [all, windows, linux-server]
 permissions:
   contents: read
 jobs:
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'linux-server'
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -49,6 +56,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         run: cargo bench -p foldvia-server --locked --bench network_matrix
   linux-server:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults:

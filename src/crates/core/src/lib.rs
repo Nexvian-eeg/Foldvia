@@ -109,6 +109,15 @@ impl VideoPreset {
     }
 }
 
+/// A window choice is local to this process. Persist the selection mode, but
+/// never a reusable HWND; after restart the user must explicitly select again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowSelection {
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub id: Option<foldvia_platform::win32::capture::WindowId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// Application send admission cap in Mbps; zero leaves paths uncapped.
@@ -132,6 +141,8 @@ pub struct Settings {
     /// Local OS display name; None follows the primary display for new shares.
     #[serde(default)]
     pub capture_display: Option<String>,
+    #[serde(default)]
+    pub capture_window: Option<WindowSelection>,
     /// Preferred update transport; unknown legacy values fall back to automatic.
     #[serde(default, deserialize_with = "deserialize_update_source")]
     pub update_source: crate::update::UpdateSource,
@@ -170,6 +181,7 @@ impl Default for Settings {
             video: Default::default(),
             video_preset: VideoPreset::Balanced,
             capture_display: None,
+            capture_window: None,
             update_source: crate::update::UpdateSource::Auto,
             check_updates_on_start: true,
             reduce_motion: false,

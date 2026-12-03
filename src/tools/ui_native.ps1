@@ -29,6 +29,7 @@ public static class UiSmoke {
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint type);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
@@ -149,3 +150,17 @@ public static class UiSmoke {
 }
 '@
 [UiSmoke]::Init()
+
+function Close-UiClient($Client, [IntPtr]$Window) {
+    $Client.Refresh()
+    if (-not $Client.HasExited) {
+        $windowOwner = [uint32]0
+        [UiSmoke]::Pid($Window, [ref]$windowOwner) | Out-Null
+        if ($windowOwner -ne $Client.Id) { throw 'Cannot close a window not owned by the test client' }
+        if (-not [UiSmoke]::PostMessage($Window, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)) { throw 'Cannot request client close' }
+        # The app budgets 3 seconds for actor shutdown and 2 for its runtime.
+        if (-not $Client.WaitForExit(10000)) { throw 'Client did not exit normally within 10 seconds' }
+    }
+    if ($Client.ExitCode -ne 0) { throw "Client exited with code $($Client.ExitCode)" }
+    Write-Output 'ok: client closed normally with exit code 0'
+}

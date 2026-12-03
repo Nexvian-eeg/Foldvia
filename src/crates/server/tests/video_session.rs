@@ -998,12 +998,25 @@ async fn run_case_for(
     let inputs = video::Services::default();
     let audio_probe = audio.then(audio_probe::Probe::start);
     let (media_commands, media_receiver) = mpsc::channel(4);
+    let source_settings = foldvia_core::Settings {
+        capture_window: Some(foldvia_core::WindowSelection {
+            id: Some(WindowId::from_raw(fixture.raw).unwrap()),
+        }),
+        ..Default::default()
+    };
+    let after_restart: foldvia_core::Settings =
+        serde_json::from_slice(&serde_json::to_vec(&source_settings).unwrap()).unwrap();
+    assert!(matches!(
+        Source::from(&after_restart),
+        Source::WindowRequired
+    ));
+    assert!(matches!(Source::from(&source_settings), Source::Window(_)));
     video_jobs.spawn(video::run(
         host_peer.clone(),
         host_control,
         host_inbox,
         video::Options {
-            source: Source::Window(WindowId::from_raw(fixture.raw).unwrap()),
+            source: Source::from(&source_settings),
             ..Default::default()
         },
         host_gate,

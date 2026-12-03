@@ -1,5 +1,5 @@
 //! Foldvia 桌面客户端界面：视图与意图提交，不持有连接、认证或传输状态。
-import { ScrollView, ListView } from "std-widgets.slint";
+import { ScrollView, ListView, ComboBox } from "std-widgets.slint";
 
 export struct DeviceItem { id: string, name: string, online: bool, local: bool }
 export struct PendingItem { id: string, title: string, permissions: string, control: bool, files: bool, clipboard: bool, audio: bool }
@@ -3226,7 +3226,7 @@ export component MainWindow inherits Window {
                                                 padding-left: 12px;
                                                 padding-right: 8px;
                                                 spacing: 6px;
-                                                SettingsHeading { text: "共享显示器"; horizontal-stretch: 1; }
+                                                SettingsHeading { text: "共享画面"; horizontal-stretch: 1; }
                                                 AppButton {
                                                     link: true;
                                                     text: "刷新";
@@ -3234,31 +3234,16 @@ export component MainWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        Rectangle {
+                                        ComboBox {
                                             height: 34px;
-                                            clip: true;
-                                            // 多屏时可横向拖动，避免后面的显示器 chip 被裁掉后无法选中。
-                                            display-flicker := Flickable {
-                                                width: parent.width;
-                                                height: parent.height;
-                                                interactive: true;
-                                                viewport-width: display-chips.preferred-width;
-                                                display-chips := HorizontalLayout {
-                                                    spacing: 6px;
-                                                    alignment: start;
-                                                    for label[index] in root.display-labels: Chip {
-                                                        text: label;
-                                                        selected: root.display-index == index;
-                                                        clicked => {
-                                                            root.display-index = index;
-                                                            root.save-display(index);
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            horizontal-stretch: 1;
+                                            model: root.display-labels;
+                                            current-index <=> root.display-index;
+                                            accessible-label: "共享画面";
+                                            selected => { root.save-display(root.display-index); }
                                         }
                                         Text {
-                                            text: "默认跟随主屏，仅影响新的共享会话。";
+                                            text: "仅影响新连接，控制权限仍按授权；重启后需重新选择窗口。";
                                             font-size: Theme.font-caption;
                                             color: Theme.muted;
                                         }

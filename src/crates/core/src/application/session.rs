@@ -55,10 +55,7 @@ impl Actor {
         let termination = peer.termination.clone();
         let services = self.services.clone();
         let video_options = crate::video::Options {
-            source: self.settings.capture_display.clone().map_or(
-                crate::video::Source::PrimaryDisplay,
-                crate::video::Source::DisplayName,
-            ),
+            source: crate::video::Source::from(&self.settings),
             request: self.settings.video,
         };
         let abort = self.jobs.spawn(async move {

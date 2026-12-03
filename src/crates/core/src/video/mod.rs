@@ -96,8 +96,25 @@ pub enum Source {
     #[default]
     PrimaryDisplay,
     DisplayName(String),
+    WindowRequired,
     #[cfg(windows)]
     Window(foldvia_platform::win32::capture::WindowId),
+}
+impl From<&crate::Settings> for Source {
+    fn from(settings: &crate::Settings) -> Self {
+        if let Some(window) = &settings.capture_window {
+            #[cfg(windows)]
+            if let Some(id) = window.id {
+                return Self::Window(id);
+            }
+            let _ = window;
+            return Self::WindowRequired;
+        }
+        settings
+            .capture_display
+            .clone()
+            .map_or(Self::PrimaryDisplay, Self::DisplayName)
+    }
 }
 #[cfg(windows)]
 impl Source {
@@ -106,6 +123,9 @@ impl Source {
     ) -> Result<foldvia_platform::win32::capture::CaptureTarget, Box<dyn std::error::Error>> {
         use foldvia_platform::win32::{capture::CaptureTarget, graphics::displays};
         let name = match self {
+            Self::WindowRequired => {
+                return Err("请重新选择要共享的窗口；不会自动改为共享桌面。".into());
+            }
             Self::Window(id) => return Ok(CaptureTarget::Window(*id)),
             Self::PrimaryDisplay => {
                 foldvia_platform::monitors()?

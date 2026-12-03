@@ -1,6 +1,24 @@
 use foldvia_core::Settings;
 use foldvia_protocol::video::VideoRequest;
 #[test]
+fn saved_window_selection_requires_explicit_reselection_after_restart() {
+    let settings = Settings {
+        capture_window: Some(Default::default()),
+        capture_display: Some("previous-display".into()),
+        ..Default::default()
+    };
+    let saved = serde_json::to_vec(&settings).unwrap();
+    let loaded: Settings = serde_json::from_slice(&saved).unwrap();
+    loaded.validate().unwrap();
+    assert!(loaded.capture_window.is_some());
+    assert!(matches!(
+        foldvia_core::video::Source::from(&loaded),
+        foldvia_core::video::Source::WindowRequired
+    ));
+    let old: Settings = serde_json::from_str(r#"{"lan_only":false,"selected":"https://remote.networkcore.top","saved_servers":[],"block_incoming":false,"bound_without_confirmation":true}"#).unwrap();
+    assert!(old.capture_window.is_none());
+}
+#[test]
 fn old_preferences_have_safe_defaults_and_custom_preferences_roundtrip() {
     let old = r#"{"lan_only":false,"selected":"https://remote.networkcore.top","saved_servers":[],"block_incoming":false,"bound_without_confirmation":true}"#;
     let mut settings: Settings = serde_json::from_str(old).unwrap();

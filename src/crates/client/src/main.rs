@@ -26,17 +26,40 @@ use update_install::{InstallOutcome, InstallRequest};
 slint::include_modules!();
 mod update_install;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CaptureChoice {
+    Display(Option<String>),
+    Window(foldvia_core::WindowSelection),
+}
+impl CaptureChoice {
+    fn selected(settings: &Settings) -> Self {
+        settings.capture_window.clone().map_or_else(
+            || Self::Display(settings.capture_display.clone()),
+            Self::Window,
+        )
+    }
+    fn apply(self, settings: &mut Settings) {
+        match self {
+            Self::Display(name) => {
+                settings.capture_display = name;
+                settings.capture_window = None;
+            }
+            Self::Window(window) => settings.capture_window = Some(window),
+        }
+    }
+}
+#[derive(Clone)]
 struct DisplayChoice {
-    key: Option<String>,
+    key: CaptureChoice,
     label: String,
 }
 fn display_choices(monitors: &[foldvia_platform::Monitor]) -> Vec<DisplayChoice> {
     std::iter::once(DisplayChoice {
-        key: None,
+        key: CaptureChoice::Display(None),
         label: "主显示器（自动）".into(),
     })
     .chain(monitors.iter().enumerate().map(|(i, m)| DisplayChoice {
-        key: Some(m.name.clone()),
+        key: CaptureChoice::Display(Some(m.name.clone())),
         label: format!(
             "显示器 {} · {}×{}{}",
             i + 1,
@@ -47,14 +70,45 @@ fn display_choices(monitors: &[foldvia_platform::Monitor]) -> Vec<DisplayChoice>
     }))
     .collect()
 }
-fn show_displays(ui: &MainWindow, choices: &mut Vec<DisplayChoice>, selected: Option<&str>) {
+fn capture_choices() -> Result<Vec<DisplayChoice>, String> {
+    let choices = display_choices(&monitors().map_err(|e| e.to_string())?);
+    #[cfg(windows)]
+    let choices = {
+        let mut choices = choices;
+        for window in foldvia_platform::win32::capture::windows().map_err(|e| e.to_string())? {
+            choices.push(DisplayChoice {
+                key: CaptureChoice::Window(foldvia_core::WindowSelection {
+                    id: Some(window.id),
+                }),
+                label: format!(
+                    "窗口 · {}{}",
+                    window.title,
+                    if window.minimized {
+                        "（已最小化）"
+                    } else {
+                        ""
+                    }
+                ),
+            });
+        }
+        choices
+    };
+    Ok(choices)
+}
+fn show_displays(ui: &MainWindow, choices: &mut Vec<DisplayChoice>, selected: CaptureChoice) {
     let index = choices
         .iter()
-        .position(|d| d.key.as_deref() == selected)
+        .position(|d| d.key == selected)
         .unwrap_or_else(|| {
             choices.push(DisplayChoice {
-                key: selected.map(String::from),
-                label: format!("已保存的显示器（当前不可用）：{}", selected.unwrap_or("")),
+                label: match &selected {
+                    CaptureChoice::Display(name) => format!(
+                        "已保存的显示器（当前不可用）：{}",
+                        name.as_deref().unwrap_or("")
+                    ),
+                    CaptureChoice::Window(_) => "窗口已关闭或需重新选择（不自动共享桌面）".into(),
+                },
+                key: selected,
             });
             choices.len() - 1
         });
@@ -489,8 +543,10 @@ fn sync_settings(
     previous: Option<&Settings>,
     displays: &mut Vec<DisplayChoice>,
 ) {
-    if previous.is_none_or(|old| old.capture_display != s.settings.capture_display) {
-        show_displays(ui, displays, s.settings.capture_display.as_deref());
+    if previous
+        .is_none_or(|old| CaptureChoice::selected(old) != CaptureChoice::selected(&s.settings))
+    {
+        show_displays(ui, displays, CaptureChoice::selected(&s.settings));
     }
     if previous.is_none_or(|old| old.upload_limit_mbps != s.settings.upload_limit_mbps) {
         ui.set_upload_limit_text(s.settings.upload_limit_mbps.to_string().into());
@@ -1148,10 +1204,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (controller, views, updater, update_views)
     };
     let ui = MainWindow::new()?;
-    let catalog = monitors();
-    let displays = Rc::new(RefCell::new(display_choices(
-        catalog.as_deref().unwrap_or_default(),
-    )));
+    let catalog = capture_choices();
+    let displays = Rc::new(RefCell::new(
+        catalog
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|_| display_choices(&[])),
+    ));
     let current_views = views.clone();
     {
         let w = ui.as_weak();
@@ -1163,14 +1222,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let selected = usize::try_from(ui.get_display_index())
                 .ok()
                 .and_then(|i| displays.borrow().get(i).map(|d| d.key.clone()));
-            match (monitors(), selected) {
-                (Ok(monitors), Some(selected)) => {
-                    let mut choices = display_choices(&monitors);
-                    show_displays(&ui, &mut choices, selected.as_deref());
+            match (capture_choices(), selected) {
+                (Ok(mut choices), Some(selected)) => {
+                    show_displays(&ui, &mut choices, selected);
                     *displays.borrow_mut() = choices;
                 }
-                (Err(e), _) => ui.set_status_text(format!("显示器列表刷新失败：{e}").into()),
-                _ => ui.set_status_text("共享显示器选择已失效，请重新打开设置。".into()),
+                (Err(e), _) => ui.set_status_text(format!("共享画面列表刷新失败：{e}").into()),
+                _ => ui.set_status_text("共享画面选择已失效，请重新打开设置。".into()),
             }
         });
     }
@@ -1295,8 +1353,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     ui.set_platform_text(
         match catalog {
-            Ok(m) => format!("已识别 {} 台显示器", m.len()),
-            Err(e) => format!("显示器枚举：{e}"),
+            Ok(m) => format!("已识别 {} 个共享画面选项", m.len()),
+            Err(e) => format!("共享画面枚举：{e}"),
         }
         .into(),
     );
@@ -1781,7 +1839,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             let mut next = editable_settings(&latest, &pending);
-            next.capture_display = display;
+            display.apply(&mut next);
             save_tracked(&w, &c, &pending, next);
         });
     }
@@ -2250,6 +2308,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn window_choice_survives_unrelated_preferences_and_display_selection_clears_it() {
+        let mut settings = Settings::default();
+        CaptureChoice::Window(Default::default()).apply(&mut settings);
+        settings.reduce_motion = true;
+        assert!(matches!(
+            CaptureChoice::selected(&settings),
+            CaptureChoice::Window(_)
+        ));
+        CaptureChoice::Display(Some("selected-display".into())).apply(&mut settings);
+        assert!(settings.capture_window.is_none());
+        assert_eq!(
+            settings.capture_display.as_deref(),
+            Some("selected-display")
+        );
+    }
     #[test]
     fn directory_page_keeps_entries_beyond_the_first_two_thousand() {
         let directory = tempfile::tempdir().unwrap();

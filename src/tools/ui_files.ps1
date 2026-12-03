@@ -117,6 +117,7 @@ try {
     Downloaded 'page-24.txt' 'owned-page-24'
     Capture '05-complete'
     if((Get-Item (Join-Path $Out 'client.stderr')).Length -ne 0){throw 'client wrote stderr'}
+    Close-UiClient $client $window
     Write-Output 'RESULT: PASS (27 entries, four pages, first and last page downloads)'
     exit 0
 } catch {

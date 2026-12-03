@@ -275,6 +275,7 @@ try {
     Shot '07-final' | Out-Null
     $client.Refresh()
     if ($client.HasExited) { Fail "client exited during the run (code $($client.ExitCode))" }
+    Close-UiClient $client $script:window
 } catch {
     Fail $_.Exception.Message
 } finally {
